@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.core import edits as E
 from app.core.edits import Edit
 from app.ingest.quality import evaluate_quality_rules
+from app.mapping.materialize import materialize_clean_rows
 from app.models import LinkModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel, SourceRegistryModel
 from app.schemas import Actor, RawBatchCreate, SourceCreate
 
@@ -164,6 +165,19 @@ def _evaluate_quality(db: Session, actor: Actor, inp: dict) -> list[Edit]:
     ]
 
 
+def _materialize_mapping(db: Session, actor: Actor, inp: dict) -> list[Edit]:
+    batch_key = inp.get("batch_key")
+    rule_version = inp.get("rule_version")
+    mapping = inp.get("mapping")
+    if not isinstance(batch_key, str):
+        raise ValueError("batch_key is required")
+    if not isinstance(rule_version, str) or not rule_version:
+        raise ValueError("rule_version is required")
+    if not isinstance(mapping, dict):
+        raise ValueError("mapping must be an object")
+    return materialize_clean_rows(db, batch_key, rule_version, mapping)
+
+
 ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "asset.revoke_access": _revoke_access,
     "risk.mark_false_positive": _mark_false_positive,
@@ -171,4 +185,5 @@ ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "source.register": _register_source,
     "source.land_raw_batch": _land_raw_batch,
     "mapping.evaluate_quality": _evaluate_quality,
+    "mapping.materialize": _materialize_mapping,
 }

@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.db import SessionLocal, init_db
+from app.main import app
+from app.models import AuditLogModel, EditLogModel, ObjectModel, OutboxModel, RawBatchModel
+from app.seed.access_risk import seed
+
+init_db()
+with SessionLocal() as _db:
+    seed(_db)
+
+client = TestClient(app)
+ALICE = {"X-Actor-Id": "alice"}
+BOB = {"X-Actor-Id": "bob"}
+
+
+def _land_people_batch(source_key: str, batch_key: str, employee_prefix: str = "E-MAT") -> None:
+    created = client.post(
+        "/sources",
+        json={
+            "key": source_key,
+            "kind": "csv",
+            "display_name": source_key,
+            "config": {"path": "people.csv"},
+        },
+        headers=BOB,
+    )
+    assert created.status_code in {201, 409}
+    landed = client.post(
+        f"/sources/{source_key}/raw-batches",
+        json={
+            "batch_key": batch_key,
+            "rows": [
+                {
+                    "employee_id": f"{employee_prefix}-1",
+                    "email": "clean@example.test",
+                    "department": "it",
+                    "status": "active",
+                },
+                {
+                    "employee_id": f"{employee_prefix}-2",
+                    "email": "not-an-email",
+                    "department": "sales",
+                    "status": "active",
+                },
+                {
+                    "employee_id": "",
+                    "email": "missing-id@example.test",
+                    "department": "ops",
+                    "status": "active",
+                },
+            ],
+        },
+        headers=BOB,
+    )
+    assert landed.status_code in {201, 409}
+
+
+def _quality_payload(batch_key: str, rule_version: str) -> dict:
+    return {
+        "input": {
+            "batch_key": batch_key,
+            "rule_version": rule_version,
+            "rules": [
+                {"field": "email", "rule": "matches", "pattern": "^.+@.+$", "on_fail": "quarantine"},
+                {"field": "employee_id", "rule": "not_null", "on_fail": "reject"},
+            ],
+        }
+    }
+
+
+def _person_mapping(source_key: str, mapping_id: str) -> dict:
+    return {
+        "id": mapping_id,
+        "source": source_key,
+        "target_type": "Person",
+        "primary_key": {"employee_id": "$.employee_id"},
+        "properties": {
+            "email": {"from": "$.email", "write_mode": "pipeline-backed", "classification": "internal"},
+            "department": {"from": "$.department", "write_mode": "pipeline-backed", "classification": "internal"},
+            "status": {"from": "$.status", "write_mode": "pipeline-backed", "classification": "internal"},
+        },
+    }
+
+
+def _objects_for_mapping(mapping_id: str) -> list[ObjectModel]:
+    with SessionLocal() as db:
+        rows = db.execute(select(ObjectModel).where(ObjectModel.type == "Person")).scalars().all()
+    return [row for row in rows if row.provenance.get("mapping_id") == mapping_id]
+
+
+def test_mapping_materializes_only_clean_rows_with_provenance_and_idempotency() -> None:
+    source_key = "hr.materialize.people"
+    batch_key = "hr.materialize.people.1"
+    rule_version = "quality.materialize.v1"
+    mapping_id = "hr_people_materialize_v1"
+    _land_people_batch(source_key, batch_key)
+    quality = client.post(
+        "/actions/mapping.evaluate_quality/invoke",
+        json=_quality_payload(batch_key, rule_version),
+        headers=BOB,
+    )
+    assert quality.json()["status"] == "applied"
+
+    payload = {
+        "input": {
+            "batch_key": batch_key,
+            "rule_version": rule_version,
+            "mapping": _person_mapping(source_key, mapping_id),
+        }
+    }
+
+    denied = client.post("/actions/mapping.materialize/invoke", json=payload, headers=ALICE)
+    first = client.post("/actions/mapping.materialize/invoke", json=payload, headers=BOB)
+    second = client.post("/actions/mapping.materialize/invoke", json=payload, headers=BOB)
+
+    assert denied.json()["status"] == "denied"
+    assert first.json()["status"] == "applied"
+    assert [edit["op"] for edit in first.json()["edits"]] == ["create"]
+    assert second.json()["status"] == "applied"
+    assert second.json()["edits"] == []
+
+    objects = _objects_for_mapping(mapping_id)
+    assert len(objects) == 1
+    obj = objects[0]
+    assert obj.primary_key == {"employee_id": "E-MAT-1"}
+    assert obj.properties == {"email": "clean@example.test", "department": "it", "status": "active"}
+    assert obj.security["classification"] == "internal"
+    assert obj.provenance["source_key"] == source_key
+    assert obj.provenance["source_version"] == 1
+    assert obj.provenance["batch_key"] == batch_key
+    assert obj.provenance["row_ordinal"] == 0
+    assert obj.provenance["rule_version"] == rule_version
+    assert len(obj.provenance["mapping_hash"]) == 64
+    assert "raw_data" not in obj.provenance
+
+    with SessionLocal() as db:
+        edit = (
+            db.execute(
+                select(EditLogModel)
+                .where(EditLogModel.action_key == "mapping.materialize")
+                .order_by(EditLogModel.id.desc())
+                .limit(1)
+            )
+            .scalars()
+            .one()
+        )
+        audits = (
+            db.execute(
+                select(AuditLogModel)
+                .where(AuditLogModel.action_key == "mapping.materialize")
+                .order_by(AuditLogModel.id.desc())
+            )
+            .scalars()
+            .all()
+        )
+        outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
+
+    audit = next(row for row in audits if row.edits)
+    assert edit.payload["provenance"]["mapping_id"] == mapping_id
+    assert edit.payload["provenance"]["mapping_hash"] == obj.provenance["mapping_hash"]
+    assert "raw_data" not in edit.payload["provenance"]
+    assert audit.edits[0]["provenance"]["batch_key"] == batch_key
+    assert "raw_data" not in audit.edits[0]["provenance"]
+    assert outbox.payload["edits"][0]["provenance"]["rule_version"] == rule_version
+    assert "raw_data" not in outbox.payload["edits"][0]["provenance"]
+
+    remapped = _person_mapping(source_key, "hr_people_materialize_v2")
+    remapped["properties"] = dict(remapped["properties"])
+    remapped["properties"]["email"] = dict(remapped["properties"]["email"])
+    remapped["properties"]["email"]["classification"] = "internal"
+    repeat_with_new_mapping_id = client.post(
+        "/actions/mapping.materialize/invoke",
+        json={
+            "input": {
+                "batch_key": batch_key,
+                "rule_version": rule_version,
+                "mapping": remapped,
+            }
+        },
+        headers=BOB,
+    )
+    assert repeat_with_new_mapping_id.json()["status"] == "applied"
+    assert repeat_with_new_mapping_id.json()["edits"] == []
+    assert len(_objects_for_mapping(mapping_id)) == 1
+
+
+def test_mapping_materialization_requires_quality_decisions_before_writes() -> None:
+    source_key = "hr.materialize.noquality"
+    batch_key = "hr.materialize.noquality.1"
+    rule_version = "quality.missing"
+    mapping_id = "hr_people_noquality_v1"
+    _land_people_batch(source_key, batch_key, "E-NQ")
+
+    response = client.post(
+        "/actions/mapping.materialize/invoke",
+        json={
+            "input": {
+                "batch_key": batch_key,
+                "rule_version": rule_version,
+                "mapping": _person_mapping(source_key, mapping_id),
+            }
+        },
+        headers=BOB,
+    )
+
+    assert response.json()["status"] == "denied"
+    assert "quality decisions" in response.json()["reason"]
+    assert _objects_for_mapping(mapping_id) == []
+
+
+def test_mapping_materialization_inherits_ontology_property_high_water_when_classification_is_omitted() -> None:
+    source_key = "hr.materialize.highwater"
+    batch_key = "hr.materialize.highwater.1"
+    rule_version = "quality.highwater"
+    mapping_id = "hr_people_highwater_v1"
+    _land_people_batch(source_key, batch_key, "E-HW")
+    quality = client.post(
+        "/actions/mapping.evaluate_quality/invoke",
+        json=_quality_payload(batch_key, rule_version),
+        headers=BOB,
+    )
+    assert quality.json()["status"] == "applied"
+    mapping = _person_mapping(source_key, mapping_id)
+    mapping["properties"]["salaryBand"] = {"from": "$.department", "write_mode": "pipeline-backed"}
+
+    response = client.post(
+        "/actions/mapping.materialize/invoke",
+        json={"input": {"batch_key": batch_key, "rule_version": rule_version, "mapping": mapping}},
+        headers=BOB,
+    )
+
+    assert response.json()["status"] == "applied"
+    objects = _objects_for_mapping(mapping_id)
+    assert len(objects) == 1
+    assert objects[0].security["classification"] == "confidential"
+
+
+def test_mapping_materialization_rejects_non_landed_batches() -> None:
+    source_key = "hr.materialize.rejected"
+    batch_key = "hr.materialize.rejected.1"
+    rule_version = "quality.rejected"
+    mapping_id = "hr_people_rejected_v1"
+    _land_people_batch(source_key, batch_key, "E-REJ")
+    quality = client.post(
+        "/actions/mapping.evaluate_quality/invoke",
+        json=_quality_payload(batch_key, rule_version),
+        headers=BOB,
+    )
+    assert quality.json()["status"] == "applied"
+    with SessionLocal() as db:
+        batch = db.get(RawBatchModel, batch_key)
+        assert batch is not None
+        batch.status = "rejected"
+        db.commit()
+
+    response = client.post(
+        "/actions/mapping.materialize/invoke",
+        json={
+            "input": {
+                "batch_key": batch_key,
+                "rule_version": rule_version,
+                "mapping": _person_mapping(source_key, mapping_id),
+            }
+        },
+        headers=BOB,
+    )
+
+    assert response.json()["status"] == "denied"
+    assert "landed raw batch" in response.json()["reason"]
+    assert _objects_for_mapping(mapping_id) == []

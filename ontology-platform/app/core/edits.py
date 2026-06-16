@@ -57,14 +57,22 @@ class Edit(BaseModel):
 
 
 # ---- convenience constructors ------------------------------------------------
-def create(type: str, primary_key: dict, properties: dict, security: dict | None = None) -> Edit:
+def create(
+    type: str,
+    primary_key: dict,
+    properties: dict,
+    security: dict | None = None,
+    provenance: dict | None = None,
+    rid: str | None = None,
+) -> Edit:
     return Edit(
         op="create",
         type=type,
-        rid=f"ri.{type.lower()}.{uuid.uuid4().hex[:10]}",
+        rid=rid or f"ri.{type.lower()}.{uuid.uuid4().hex[:10]}",
         primary_key=primary_key,
         properties=properties,
         security=security or {"classification": "internal"},
+        provenance=provenance or {},
     )
 
 

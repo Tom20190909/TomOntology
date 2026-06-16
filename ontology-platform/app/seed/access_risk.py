@@ -112,6 +112,19 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
             "platform_action": True,
         },
     ),
+    (
+        "mapping.materialize",
+        "Materialize Clean Raw Rows",
+        "Asset",
+        {
+            "input": {
+                "batch_key": "string",
+                "rule_version": "string",
+                "mapping": "json",
+            },
+            "platform_action": True,
+        },
+    ),
 ]
 
 
