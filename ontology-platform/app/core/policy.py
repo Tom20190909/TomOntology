@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import and_, bindparam, func, text
 from sqlalchemy.orm import Session
 
+from app.core.tracing import tracer
 from app.schemas import Actor
 
 CLASSIFICATION_RANK = {"public": 0, "internal": 1, "confidential": 2, "secret": 3}
@@ -119,26 +120,32 @@ def _discretionary_object_types(actor: Actor) -> set[str] | None:
 
 
 def object_visibility_predicate(actor: Actor, object_type: str | None = None) -> ObjectVisibilityPredicate:
-    granted_types = _discretionary_object_types(actor)
-    object_types: set[str] | None
-    if granted_types is not None:
-        object_types = {object_type} if object_type is not None else granted_types
-        if object_type is not None and object_type not in granted_types:
-            return ObjectVisibilityPredicate(
-                allowed=False,
-                max_classification_rank=_rank(actor.clearance),
-                compartments=set(actor.compartments),
-                object_types=object_types,
-            )
-    else:
-        object_types = {object_type} if object_type is not None else None
+    with tracer.start_as_current_span("policy.decide") as span:
+        span.set_attribute("actor.id", actor.id)
+        if object_type is not None:
+            span.set_attribute("object.type", object_type)
+        granted_types = _discretionary_object_types(actor)
+        object_types: set[str] | None
+        if granted_types is not None:
+            object_types = {object_type} if object_type is not None else granted_types
+            if object_type is not None and object_type not in granted_types:
+                span.set_attribute("policy.allowed", False)
+                return ObjectVisibilityPredicate(
+                    allowed=False,
+                    max_classification_rank=_rank(actor.clearance),
+                    compartments=set(actor.compartments),
+                    object_types=object_types,
+                )
+        else:
+            object_types = {object_type} if object_type is not None else None
 
-    return ObjectVisibilityPredicate(
-        allowed=True,
-        max_classification_rank=_rank(actor.clearance),
-        compartments=set(actor.compartments),
-        object_types=object_types,
-    )
+        span.set_attribute("policy.allowed", True)
+        return ObjectVisibilityPredicate(
+            allowed=True,
+            max_classification_rank=_rank(actor.clearance),
+            compartments=set(actor.compartments),
+            object_types=object_types,
+        )
 
 
 def can_see_object(actor: Actor, object_type: str, security: dict) -> bool:

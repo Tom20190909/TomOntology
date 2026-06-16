@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.edits import Edit
+from app.core.tracing import tracer
 from app.models import EditLogModel, LinkModel, ObjectModel, OutboxModel
 
 
@@ -60,61 +61,67 @@ def apply(
     idempotency_key: str | None = None,
 ) -> list[dict]:
     """Apply edits in one transaction. Returns the list of applied edit payloads."""
-    if _already_applied(db, idempotency_key):
-        return []  # idempotent no-op
+    with tracer.start_as_current_span("edit.apply") as span:
+        span.set_attribute("edit.count", len(edits))
+        if action_key is not None:
+            span.set_attribute("action.key", action_key)
+        if _already_applied(db, idempotency_key):
+            span.set_attribute("edit.idempotent_noop", True)
+            return []  # idempotent no-op
 
-    applied: list[dict] = []
-    for index, e in enumerate(edits):
-        if e.op == "create":
+        applied: list[dict] = []
+        for index, e in enumerate(edits):
+            if e.op == "create":
+                db.add(
+                    ObjectModel(
+                        rid=e.rid,
+                        type=e.type,
+                        primary_key=e.primary_key,
+                        properties=e.properties,
+                        security=e.security or {"classification": "internal"},
+                        provenance=e.provenance,
+                    )
+                )
+            elif e.op == "modify":
+                obj = db.get(ObjectModel, e.target_rid)
+                if obj is None:
+                    raise ValueError(f"modify target not found: {e.target_rid}")
+                props = dict(obj.properties)
+                props[e.property] = e.value
+                obj.properties = props
+                obj.version += 1
+            elif e.op == "link":
+                db.add(LinkModel(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid))
+            elif e.op == "unlink":
+                db.query(LinkModel).filter_by(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid).delete()
+            elif e.op == "delete":
+                obj = db.get(ObjectModel, e.target_rid)
+                if obj:
+                    obj.deleted = True
+
+            payload = e.model_dump(exclude_none=True)
             db.add(
-                ObjectModel(
-                    rid=e.rid,
-                    type=e.type,
-                    primary_key=e.primary_key,
-                    properties=e.properties,
-                    security=e.security or {"classification": "internal"},
-                    provenance=e.provenance,
+                EditLogModel(
+                    op=e.op,
+                    target_rid=e.target_rid or e.rid or e.from_rid,
+                    payload=payload,
+                    action_key=action_key,
+                    actor=actor,
+                    idempotency_key=f"{idempotency_key}:{index}" if idempotency_key else None,
                 )
             )
-        elif e.op == "modify":
-            obj = db.get(ObjectModel, e.target_rid)
-            if obj is None:
-                raise ValueError(f"modify target not found: {e.target_rid}")
-            props = dict(obj.properties)
-            props[e.property] = e.value
-            obj.properties = props
-            obj.version += 1
-        elif e.op == "link":
-            db.add(LinkModel(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid))
-        elif e.op == "unlink":
-            db.query(LinkModel).filter_by(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid).delete()
-        elif e.op == "delete":
-            obj = db.get(ObjectModel, e.target_rid)
-            if obj:
-                obj.deleted = True
-
-        payload = e.model_dump(exclude_none=True)
-        db.add(
-            EditLogModel(
-                op=e.op,
-                target_rid=e.target_rid or e.rid or e.from_rid,
-                payload=payload,
-                action_key=action_key,
-                actor=actor,
-                idempotency_key=f"{idempotency_key}:{index}" if idempotency_key else None,
+            applied.append(payload)
+        if applied:
+            db.add(
+                OutboxModel(
+                    topic="ontology.edits.applied",
+                    payload={
+                        "actor": actor,
+                        "action_key": action_key,
+                        "idempotency_key": idempotency_key,
+                        "edits": applied,
+                    },
+                )
             )
-        )
-        applied.append(payload)
-    if applied:
-        db.add(
-            OutboxModel(
-                topic="ontology.edits.applied",
-                payload={
-                    "actor": actor,
-                    "action_key": action_key,
-                    "idempotency_key": idempotency_key,
-                    "edits": applied,
-                },
-            )
-        )
-    return applied
+        span.set_attribute("edit.applied_count", len(applied))
+        return applied

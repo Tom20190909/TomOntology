@@ -6,6 +6,8 @@ alembic==1.14.0
 pydantic==2.10.3
 pydantic-settings==2.6.1
 python-dotenv==1.0.1
+opentelemetry-api==1.28.2
+opentelemetry-sdk==1.28.2
 psycopg[binary]==3.2.3        # PostgreSQL driver (prod). SQLite works out-of-the-box for local dev.
 httpx==0.28.1                  # used by TestClient & connectors
 # --- optional / later phases (commented to keep MVP install light) ---

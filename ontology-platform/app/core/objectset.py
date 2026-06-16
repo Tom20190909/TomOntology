@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import policy
+from app.core.tracing import tracer
 from app.models import LinkModel, ObjectModel, PropertyTypeModel
 from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
 
@@ -183,42 +184,46 @@ def _apply_traverse(db: Session, items: list[dict], args: dict, actor: Actor) ->
 
 
 def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Actor, limit: int) -> ObjectSetResult:
-    policy.install_database_policy_context(db, actor)
-    items = _base(db, base_type, actor)
-    for step in pipeline:
-        if step.op == "filter":
-            items = _apply_filter(db, items, step.args, actor)
-        elif step.op == "search":
-            items = _apply_search(db, items, step.args, actor)
-        elif step.op in ("searchAround", "pivotTo"):
-            items = _apply_traverse(db, items, step.args, actor)
+    with tracer.start_as_current_span("objectset.evaluate") as span:
+        span.set_attribute("objectset.base_type", base_type)
+        span.set_attribute("actor.id", actor.id)
+        policy.install_database_policy_context(db, actor)
+        items = _base(db, base_type, actor)
+        for step in pipeline:
+            if step.op == "filter":
+                items = _apply_filter(db, items, step.args, actor)
+            elif step.op == "search":
+                items = _apply_search(db, items, step.args, actor)
+            elif step.op in ("searchAround", "pivotTo"):
+                items = _apply_traverse(db, items, step.args, actor)
 
-    # ---- policy is part of evaluation, applied to the final set ----
-    visible: list[ObjectOut] = []
-    total_redactions = 0
-    for it in items:
-        if len(visible) >= limit:
-            break
-        sec = it["security"]
-        eff = {
-            "classification": sec.get("effective_classification", sec.get("classification", "internal")),
-            "compartments": sec.get("compartments", []),
-        }
-        if not policy.can_see_object(actor, it["type"], eff):
-            continue
-        prop_classes = _property_classifications(db, it["type"])
-        prop_classes.update(it["security"].get("derived_classifications", {}))  # computed high-water
-        props, redactions = policy.redact_properties(actor, it["properties"], prop_classes)
-        total_redactions += redactions
-        visible.append(
-            ObjectOut(
-                rid=it["rid"],
-                type=it["type"],
-                primary_key=it["primary_key"],
-                properties=props,
-                links=_visible_links_of(db, it["rid"], actor),
-                security=it["security"],
-                provenance=it["provenance"],
+        # ---- policy is part of evaluation, applied to the final set ----
+        visible: list[ObjectOut] = []
+        total_redactions = 0
+        for it in items:
+            if len(visible) >= limit:
+                break
+            sec = it["security"]
+            eff = {
+                "classification": sec.get("effective_classification", sec.get("classification", "internal")),
+                "compartments": sec.get("compartments", []),
+            }
+            if not policy.can_see_object(actor, it["type"], eff):
+                continue
+            prop_classes = _property_classifications(db, it["type"])
+            prop_classes.update(it["security"].get("derived_classifications", {}))  # computed high-water
+            props, redactions = policy.redact_properties(actor, it["properties"], prop_classes)
+            total_redactions += redactions
+            visible.append(
+                ObjectOut(
+                    rid=it["rid"],
+                    type=it["type"],
+                    primary_key=it["primary_key"],
+                    properties=props,
+                    links=_visible_links_of(db, it["rid"], actor),
+                    security=it["security"],
+                    provenance=it["provenance"],
+                )
             )
-        )
-    return ObjectSetResult(objects=visible, total=len(visible), redactions=total_redactions)
+        span.set_attribute("objectset.result_count", len(visible))
+        return ObjectSetResult(objects=visible, total=len(visible), redactions=total_redactions)
