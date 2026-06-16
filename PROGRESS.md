@@ -1,0 +1,28 @@
+# Progress
+
+## Current Milestone: Phase A - Loop Infrastructure
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| A1 Read architecture, engineering spec, scaffold, and smoke tests | done | Architecture/spec/scaffold/tests read in order and summarized in 5 lines or fewer | Keep these constraints active for all future work |
+| A2 Add single validation command | done | `ontology-platform/Makefile` exposes `make check` running ruff, ruff format check, mypy, pytest in order | Use this as the only green/red signal |
+| A3 Add durable state | done | `CLAUDE.md` records invariants, stack, validation, directories; `PROGRESS.md` records ordered backlog | Keep updated after every green increment |
+| A4 Prove green baseline and commit | done | `make check` is green and a Conventional Commit records the bootstrap | Wait for user confirmation before Phase 1 |
+
+## Next Milestone: Phase 1 - Kernel Productionization
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| S1 Alembic initial migration | todo | PostgreSQL DDL matches spec chapter 4: bitemporal fields, GIN index, `edit_log` idempotency unique index, immutable audit foundation; migration upgrades and downgrades | Write migration tests first |
+| S2 Database configuration | todo | `DATABASE_URL` selects PostgreSQL; SQLite remains the fast unit-test path; both paths pass `make check` | Add config tests |
+| S3 Predicate-producing policy | todo | Policy returns query predicates for ObjectSet; PG RLS/pushdown replaces memory filtering; Alice cannot see confidential, Bob can, unauthorized objects do not return | Add permit and forbid policy tests |
+| S4 Immutable audit hardening | todo | Migration revokes UPDATE/DELETE on audit and/or adds hash chain; tests prove mutation is blocked or detected | Add audit immutability tests |
+| S5 Outbox | todo | Action apply writes outbox events for CQRS; tests verify event payload and transaction behavior | Add outbox tests |
+| S6 OpenTelemetry spans | todo | `objectset.evaluate`, `policy.decide`, `action.invoke`, and `edit.apply` emit spans | Add instrumentation tests or trace smoke |
+| S7 CI | todo | GitHub Actions runs `make check` and Alembic migration dry-run on PR | Add workflow and dry-run command |
+
+## Working Rules
+
+- One green increment equals one commit.
+- Do not weaken, delete, or skip tests to make the build green.
+- Stop and ask when specs are ambiguous, tradeoffs affect security/scope/performance, a heavy dependency is needed, or the inner loop is still red after three self-retries.

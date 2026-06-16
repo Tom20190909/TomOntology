@@ -1,0 +1,16 @@
+# Ontology Platform — backend dependencies
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+SQLAlchemy==2.0.36
+pydantic==2.10.3
+pydantic-settings==2.6.1
+python-dotenv==1.0.1
+psycopg[binary]==3.2.3        # PostgreSQL driver (prod). SQLite works out-of-the-box for local dev.
+httpx==0.28.1                  # used by TestClient & connectors
+# --- optional / later phases (commented to keep MVP install light) ---
+# opensearch-py==2.7.1        # Phase 2 search projection
+# redis==5.2.1                # Phase 1 decision cache
+# pgvector==0.3.6             # Phase 6 AI retrieval projection
+pytest==8.3.4
+ruff==0.8.2
+mypy==1.13.0

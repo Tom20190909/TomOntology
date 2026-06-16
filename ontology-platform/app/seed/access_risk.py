@@ -1,0 +1,155 @@
+"""Seed the MVP domain: Enterprise Access-Risk Governance (V3 ch.10).
+
+Defines a small ontology (Person / Asset / RiskFinding), a few instances and
+links, and three ActionTypes. Idempotent: safe to run on every startup.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import (
+    ActionTypeModel,
+    LinkModel,
+    LinkTypeModel,
+    ObjectModel,
+    ObjectTypeModel,
+    PropertyTypeModel,
+)
+
+# (object_type, prop_key, data_type, classification, write_mode, derived_expr)
+PROPERTIES: list[tuple[str, str, str, str, str, str | None]] = [
+    ("Person", "name", "string", "internal", "pipeline-backed", None),
+    ("Person", "email", "string", "internal", "pipeline-backed", None),
+    ("Person", "status", "string", "internal", "pipeline-backed", None),
+    ("Person", "department", "string", "internal", "pipeline-backed", None),
+    ("Person", "salaryBand", "string", "confidential", "pipeline-backed", None),  # redaction demo
+    ("Person", "riskScore", "float", "confidential", "derived", "Person.riskScore"),  # high-water demo
+    ("Asset", "name", "string", "internal", "pipeline-backed", None),
+    ("Asset", "system", "string", "internal", "pipeline-backed", None),
+    ("Asset", "classification", "string", "internal", "pipeline-backed", None),
+    ("Asset", "owner", "string", "internal", "pipeline-backed", None),
+    ("RiskFinding", "severity", "string", "internal", "action-backed", None),
+    ("RiskFinding", "status", "string", "internal", "action-backed", None),
+    ("RiskFinding", "reason", "string", "internal", "action-backed", None),
+]
+
+OBJECT_TYPES: list[tuple[str, str, dict[str, object]]] = [
+    ("Person", "Person", {"links": ["worksFor", "accessedAsset"], "actions": ["access.request_review"]}),
+    ("Asset", "Asset", {"links": ["ownedBy"], "actions": ["asset.revoke_access"]}),
+    ("RiskFinding", "Risk Finding", {"links": ["aboutPerson"], "actions": ["risk.mark_false_positive"]}),
+]
+
+LINK_TYPES: list[tuple[str, str, str, str]] = [
+    ("accessedAsset", "Person", "Asset", "many"),
+    ("aboutPerson", "RiskFinding", "Person", "one"),
+]
+
+ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
+    (
+        "asset.revoke_access",
+        "Revoke Asset Access",
+        "Asset",
+        {
+            "input": {"person_rid": "Person", "asset_rid": "Asset", "reason": "string"},
+            "approval_when_classification_in": ["confidential", "secret"],
+        },
+    ),
+    (
+        "risk.mark_false_positive",
+        "Mark Finding False Positive",
+        "RiskFinding",
+        {"input": {"finding_rid": "RiskFinding"}},
+    ),
+    (
+        "access.request_review",
+        "Request Access Review",
+        "Person",
+        {"input": {"person_rid": "Person", "reason": "string"}},
+    ),
+]
+
+
+def seed(db: Session) -> None:
+    if db.execute(select(ObjectTypeModel.key)).first():
+        return  # already seeded
+
+    for key, name, defn in OBJECT_TYPES:
+        db.add(ObjectTypeModel(key=key, display_name=name, definition=defn))
+    for ot, k, dt, cls, wm, expr in PROPERTIES:
+        db.add(
+            PropertyTypeModel(
+                object_type_key=ot, key=k, data_type=dt, classification=cls, write_mode=wm, derived_expr=expr
+            )
+        )
+    for k, ft, tt, card in LINK_TYPES:
+        db.add(LinkTypeModel(key=k, from_type=ft, to_type=tt, cardinality=card))
+    for k, name, tt, action_defn in ACTION_TYPES:
+        db.add(ActionTypeModel(key=k, display_name=name, target_type=tt, definition=action_defn))
+
+    # ---- instances ----
+    p1 = ObjectModel(
+        rid="ri.person.zhangwei",
+        type="Person",
+        primary_key={"employee_id": "E10086"},
+        properties={
+            "name": "Zhang Wei",
+            "email": "zhang.wei@example.com",
+            "status": "active",
+            "department": "sales",
+            "salaryBand": "B4",
+        },
+        security={"classification": "internal"},
+    )
+    p2 = ObjectModel(
+        rid="ri.person.lina",
+        type="Person",
+        primary_key={"employee_id": "E10090"},
+        properties={
+            "name": "Li Na",
+            "email": "li.na@example.com",
+            "status": "active",
+            "department": "it",
+            "salaryBand": "B5",
+        },
+        security={"classification": "internal"},
+    )
+    a1 = ObjectModel(
+        rid="ri.asset.crm",
+        type="Asset",
+        primary_key={"system": "crm-prod"},
+        properties={"name": "CRM Prod", "system": "crm", "classification": "confidential", "owner": "sales"},
+        security={"classification": "confidential"},
+    )
+    a2 = ObjectModel(
+        rid="ri.asset.wiki",
+        type="Asset",
+        primary_key={"system": "wiki"},
+        properties={"name": "Internal Wiki", "system": "wiki", "classification": "internal", "owner": "it"},
+        security={"classification": "internal"},
+    )
+    a3 = ObjectModel(
+        rid="ri.asset.vault",
+        type="Asset",
+        primary_key={"system": "secret-vault"},
+        properties={"name": "Secret Vault", "system": "vault", "classification": "secret", "owner": "security"},
+        security={"classification": "secret", "compartments": ["project-x"]},
+    )
+    rf1 = ObjectModel(
+        rid="ri.riskfinding.rf1",
+        type="RiskFinding",
+        primary_key={"about": "ri.person.zhangwei"},
+        properties={"severity": "high", "status": "open", "reason": "access to confidential asset from new device"},
+        security={"classification": "internal"},
+    )
+    db.add_all([p1, p2, a1, a2, a3, rf1])
+    db.add_all(
+        [
+            LinkModel(from_rid="ri.person.zhangwei", link_type="accessedAsset", to_rid="ri.asset.crm"),
+            LinkModel(from_rid="ri.person.zhangwei", link_type="accessedAsset", to_rid="ri.asset.vault"),
+            LinkModel(from_rid="ri.person.lina", link_type="accessedAsset", to_rid="ri.asset.wiki"),
+            LinkModel(from_rid="ri.riskfinding.rf1", link_type="aboutPerson", to_rid="ri.person.zhangwei"),
+        ]
+    )
+    db.commit()

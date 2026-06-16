@@ -1,0 +1,126 @@
+"""Action runtime (V3 ch.3.3) — the standard chain:
+
+invoke -> permission -> Function -> Edits -> validate -> simulate
+       -> approval gate -> apply -> audit
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from sqlalchemy.orm import Session
+
+from app.core import edit_engine, policy
+from app.core.audit import write_audit
+from app.models import ActionTypeModel, ObjectModel
+from app.ontology.functions import ACTION_FUNCTIONS
+from app.schemas import ActionInvoke, ActionResult, Actor
+
+
+def _idempotency_key(action_key: str, inp: dict) -> str:
+    raw = action_key + json.dumps(inp, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def _input_rid_classifications(db: Session, inp: dict) -> list[str]:
+    levels = []
+    for v in inp.values():
+        if isinstance(v, str) and v.startswith("ri."):
+            obj = db.get(ObjectModel, v)
+            if obj:
+                levels.append((obj.security or {}).get("classification", "internal"))
+    return levels
+
+
+def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke) -> ActionResult:
+    action_key = action.key
+
+    # 1. permission
+    if not policy.can_perform_action(actor, action_key):
+        audit = write_audit(
+            db,
+            actor=actor.id,
+            action_key=action_key,
+            purpose=req.purpose,
+            decision={"allowed": False, "reason": "no action grant"},
+            edits=[],
+            simulation={},
+            status="denied",
+        )
+        db.commit()
+        return ActionResult(status="denied", reason="actor lacks permission for this action", audit_id=audit.id)
+
+    # 2. function -> edits
+    fn = ACTION_FUNCTIONS.get(action_key)
+    if fn is None:
+        return ActionResult(status="denied", reason=f"no function bound to {action_key}")
+    proposed = fn(db, actor, req.input)
+
+    # 3. simulate (no side effects)
+    sim = edit_engine.simulate(db, proposed)
+
+    # 4. approval gate (mandatory-marking driven)
+    gate_levels = action.definition.get("approval_when_classification_in", [])
+    target_levels = _input_rid_classifications(db, req.input)
+    needs_approval = any(lv in gate_levels for lv in target_levels)
+
+    if req.dry_run:
+        audit = write_audit(
+            db,
+            actor=actor.id,
+            action_key=action_key,
+            purpose=req.purpose,
+            decision={"allowed": True, "needs_approval": needs_approval},
+            edits=[e.model_dump(exclude_none=True) for e in proposed],
+            simulation=sim,
+            status="simulated",
+        )
+        db.commit()
+        return ActionResult(
+            status="simulated",
+            edits=[e.model_dump(exclude_none=True) for e in proposed],
+            simulation=sim,
+            audit_id=audit.id,
+            reason="dry_run" + (" (approval would be required)" if needs_approval else ""),
+        )
+
+    if needs_approval and not req.approve:
+        audit = write_audit(
+            db,
+            actor=actor.id,
+            action_key=action_key,
+            purpose=req.purpose,
+            decision={"allowed": True, "needs_approval": True},
+            edits=[],
+            simulation=sim,
+            status="pending_approval",
+        )
+        db.commit()
+        return ActionResult(
+            status="pending_approval",
+            simulation=sim,
+            audit_id=audit.id,
+            reason="target classification requires approval; re-invoke with approve=true",
+        )
+
+    # 5. apply (idempotent) + audit
+    applied = edit_engine.apply(
+        db,
+        proposed,
+        actor=actor.id,
+        action_key=action_key,
+        idempotency_key=_idempotency_key(action_key, req.input),
+    )
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key=action_key,
+        purpose=req.purpose,
+        decision={"allowed": True, "needs_approval": needs_approval, "approved": req.approve},
+        edits=applied,
+        simulation=sim,
+        status="applied",
+    )
+    db.commit()
+    return ActionResult(status="applied", edits=applied, simulation=sim, audit_id=audit.id)
