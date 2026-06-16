@@ -63,10 +63,16 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
 
         primary_key = _extract_mapping(row.data, mapping["primary_key"], require_values=True)
         properties = _extract_properties(row.data, mapping.get("properties", {}))
+        primary_match = _find_object_by_primary_key(db, str(mapping["target_type"]), primary_key)
+        if primary_match is not None:
+            if _properties_match(primary_match, properties):
+                continue
+            raise ValueError(f"strong identity conflict: {primary_match.rid}")
+
         rid = _deterministic_rid(str(mapping["target_type"]), primary_key)
         existing = db.get(ObjectModel, rid)
         if existing is not None:
-            if existing.primary_key == primary_key and existing.properties == properties:
+            if existing.primary_key == primary_key and _properties_match(existing, properties):
                 continue
             raise ValueError(f"materialized object conflict: {rid}")
 
@@ -158,6 +164,18 @@ def _extract_path(data: dict[str, Any], expr: str) -> Any:
             raise ValueError(f"mapping expression not found: {expr}")
         current = current[segment]
     return current
+
+
+def _find_object_by_primary_key(db: Session, target_type: str, primary_key: dict[str, Any]) -> ObjectModel | None:
+    rows = db.execute(select(ObjectModel).where(ObjectModel.type == target_type, ObjectModel.deleted.is_(False)))
+    for obj in rows.scalars():
+        if obj.primary_key == primary_key:
+            return obj
+    return None
+
+
+def _properties_match(obj: ObjectModel, properties: dict[str, Any]) -> bool:
+    return all(obj.properties.get(key) == value for key, value in properties.items())
 
 
 def _deterministic_rid(target_type: str, primary_key: dict[str, Any]) -> str:

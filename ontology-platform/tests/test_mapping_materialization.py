@@ -272,3 +272,67 @@ def test_mapping_materialization_rejects_non_landed_batches() -> None:
     assert response.json()["status"] == "denied"
     assert "landed raw batch" in response.json()["reason"]
     assert _objects_for_mapping(mapping_id) == []
+
+
+def test_mapping_materialization_resolves_existing_object_by_strong_primary_key() -> None:
+    source_key = "hr.materialize.strongid"
+    batch_key = "hr.materialize.strongid.1"
+    rule_version = "quality.strongid"
+    mapping_id = "hr_people_strongid_v1"
+    created = client.post(
+        "/sources",
+        json={
+            "key": source_key,
+            "kind": "csv",
+            "display_name": source_key,
+            "config": {"path": "people.csv"},
+        },
+        headers=BOB,
+    )
+    assert created.status_code in {201, 409}
+    landed = client.post(
+        f"/sources/{source_key}/raw-batches",
+        json={
+            "batch_key": batch_key,
+            "rows": [
+                {
+                    "employee_id": "E10086",
+                    "email": "zhang.wei@example.com",
+                    "department": "sales",
+                    "status": "active",
+                }
+            ],
+        },
+        headers=BOB,
+    )
+    assert landed.status_code in {201, 409}
+    quality = client.post(
+        "/actions/mapping.evaluate_quality/invoke",
+        json=_quality_payload(batch_key, rule_version),
+        headers=BOB,
+    )
+    assert quality.json()["status"] == "applied"
+    with SessionLocal() as db:
+        before = db.execute(select(ObjectModel).where(ObjectModel.type == "Person")).scalars().all()
+        before_matches = [row for row in before if row.primary_key == {"employee_id": "E10086"}]
+
+    response = client.post(
+        "/actions/mapping.materialize/invoke",
+        json={
+            "input": {
+                "batch_key": batch_key,
+                "rule_version": rule_version,
+                "mapping": _person_mapping(source_key, mapping_id),
+            }
+        },
+        headers=BOB,
+    )
+
+    assert response.json()["status"] == "applied"
+    assert response.json()["edits"] == []
+    with SessionLocal() as db:
+        after = db.execute(select(ObjectModel).where(ObjectModel.type == "Person")).scalars().all()
+        after_matches = [row for row in after if row.primary_key == {"employee_id": "E10086"}]
+    assert [row.rid for row in before_matches] == ["ri.person.zhangwei"]
+    assert [row.rid for row in after_matches] == ["ri.person.zhangwei"]
+    assert _objects_for_mapping(mapping_id) == []
