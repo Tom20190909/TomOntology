@@ -14,7 +14,19 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -28,46 +40,78 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
+ID_TYPE = BigInteger().with_variant(Integer, "sqlite")
+
+
 # ---------------------------------------------------------------- metamodel
 class ObjectTypeModel(Base):
-    __tablename__ = "ontology_object_type"
+    __tablename__ = "object_type"
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    package: Mapped[str | None] = mapped_column(ForeignKey("ontology_package.name"), nullable=True)
     display_name: Mapped[str] = mapped_column(String(256))
     definition: Mapped[dict] = mapped_column(JSON, default=dict)  # full JSON spec
+    schema_ver: Mapped[int] = mapped_column(Integer, default=1)
 
 
 class PropertyTypeModel(Base):
-    __tablename__ = "ontology_property_type"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    object_type_key: Mapped[str] = mapped_column(ForeignKey("ontology_object_type.key"))
+    __tablename__ = "property_type"
+    __table_args__ = (UniqueConstraint("object_type", "key", name="uq_property_type_object_type_key"),)
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    object_type_key: Mapped[str] = mapped_column("object_type", ForeignKey("object_type.key", ondelete="CASCADE"))
     key: Mapped[str] = mapped_column(String(128))
     data_type: Mapped[str] = mapped_column(String(64))  # string|int|float|bool|datetime
+    cardinality: Mapped[str] = mapped_column(String(32), default="single")
     classification: Mapped[str] = mapped_column(String(32), default="internal")
     write_mode: Mapped[str] = mapped_column(String(32), default="pipeline-backed")  # pipeline|action|derived
     derived_expr: Mapped[str | None] = mapped_column(Text, nullable=True)  # function key for derived
+    source_mapping: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class LinkTypeModel(Base):
-    __tablename__ = "ontology_link_type"
+    __tablename__ = "link_type"
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
-    from_type: Mapped[str] = mapped_column(String(128))
-    to_type: Mapped[str] = mapped_column(String(128))
+    from_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"))
+    to_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"))
     cardinality: Mapped[str] = mapped_column(String(32), default="many")
+    direction: Mapped[str] = mapped_column(String(32), default="directed")
+    temporal: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class ActionTypeModel(Base):
-    __tablename__ = "ontology_action_type"
+    __tablename__ = "action_type"
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    package: Mapped[str | None] = mapped_column(ForeignKey("ontology_package.name"), nullable=True)
     display_name: Mapped[str] = mapped_column(String(256))
-    target_type: Mapped[str] = mapped_column(String(128))
+    target_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"))
     definition: Mapped[dict] = mapped_column(JSON, default=dict)  # input schema, approval, function key
+
+
+class OntologyPackageModel(Base):
+    __tablename__ = "ontology_package"
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[str] = mapped_column(Text)
+    owner: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, default="draft")
+    branch: Mapped[str] = mapped_column(Text, default="main")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class PolicyBindingModel(Base):
+    __tablename__ = "policy_binding"
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    subject: Mapped[dict] = mapped_column(JSON)
+    resource: Mapped[dict] = mapped_column(JSON)
+    effect: Mapped[str] = mapped_column(String(32))
+    condition: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    purpose: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 # ---------------------------------------------------------------- instances
 class ObjectModel(Base):
     __tablename__ = "obj"
     rid: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
-    type: Mapped[str] = mapped_column(String(128), index=True)
+    type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), index=True)
     primary_key: Mapped[dict] = mapped_column(JSON, default=dict)
     properties: Mapped[dict] = mapped_column(JSON, default=dict)
     security: Mapped[dict] = mapped_column(JSON, default=dict)  # {classification, policyTags:[]}
@@ -80,10 +124,14 @@ class ObjectModel(Base):
 
 class LinkModel(Base):
     __tablename__ = "obj_link"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    __table_args__ = (UniqueConstraint("from_rid", "link_type", "to_rid", name="uq_obj_link_from_type_to"),)
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     from_rid: Mapped[str] = mapped_column(String(64), index=True)
-    link_type: Mapped[str] = mapped_column(String(128), index=True)
+    link_type: Mapped[str] = mapped_column(ForeignKey("link_type.key"), index=True)
     to_rid: Mapped[str] = mapped_column(String(64), index=True)
+    valid_from: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_to: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # ---------------------------------------------------------------- event store
@@ -91,13 +139,23 @@ class EditLogModel(Base):
     """Append-only event store. Every change to a fact is one typed Edit."""
 
     __tablename__ = "edit_log"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    __table_args__ = (
+        Index(
+            "uq_edit_log_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     op: Mapped[str] = mapped_column(String(32))  # create|modify|link|unlink|delete
     target_rid: Mapped[str | None] = mapped_column(String(64), nullable=True)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     action_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     actor: Mapped[str] = mapped_column(String(128))
-    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -105,12 +163,22 @@ class AuditLogModel(Base):
     """Immutable audit. One row per Action invocation (human or AI agent)."""
 
     __tablename__ = "audit_log"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     actor: Mapped[str] = mapped_column(String(128))
+    is_agent: Mapped[bool] = mapped_column(Boolean, default=False)
     action_key: Mapped[str] = mapped_column(String(128))
     purpose: Mapped[str | None] = mapped_column(String(128), nullable=True)
     decision: Mapped[dict] = mapped_column(JSON, default=dict)  # policy decision detail
     edits: Mapped[list] = mapped_column(JSON, default=list)  # applied edits
     simulation: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32))  # applied|simulated|denied|pending_approval
+
+
+class OutboxModel(Base):
+    __tablename__ = "outbox"
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    topic: Mapped[str] = mapped_column(String(256))
+    payload: Mapped[dict] = mapped_column(JSON)
+    published: Mapped[bool] = mapped_column(Boolean, default=False)
+    ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
