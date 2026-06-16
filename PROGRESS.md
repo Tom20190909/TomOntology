@@ -25,8 +25,8 @@
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
-| S2.1a Source Registry metadata | doing | Admin users can register and list CSV/JDBC/REST source definitions without storing raw secrets; non-admin users are rejected; schema is managed by Alembic | Write failing API and migration tests |
-| S2.1b Raw Landing foundation | todo | Pull attempts persist immutable raw batches with source/version/provenance and quarantine state; no object materialization occurs from invalid raw data | Start after source metadata is green |
+| S2.1a Source Registry metadata | done | Admin users can register and list CSV/JDBC/REST source definitions without storing raw secrets; non-admin users are rejected; schema is managed by Alembic | Done: `/sources` is admin-only, rejects inline secret fields, and registration is applied through `register_source` Edits with audit/outbox coverage |
+| S2.1b Raw Landing foundation | todo | Pull attempts persist immutable raw batches with source/version/provenance and quarantine state; no object materialization occurs from invalid raw data | Next: add immutable raw batch schema and tests |
 | S2.1c CSV connector | todo | A registered CSV source can be pulled into Raw Landing with deterministic batch ids and field-level provenance | Start after Raw Landing foundation |
 | S2.1d REST connector | todo | A registered REST source can be pulled into Raw Landing using configured endpoint metadata and idempotent cursor state | Start after CSV connector |
 | S2.1e JDBC connector contract | todo | JDBC source metadata and adapter boundary are defined without hard-coded credentials; integration can be enabled when a database service is available | Start after REST connector |

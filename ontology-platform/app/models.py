@@ -18,6 +18,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -107,10 +108,30 @@ class PolicyBindingModel(Base):
     purpose: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
+class SourceRegistryModel(Base):
+    __tablename__ = "source_registry"
+    __table_args__ = (
+        CheckConstraint("kind IN ('csv', 'jdbc', 'rest')", name="ck_source_registry_kind"),
+        CheckConstraint(
+            "classification IN ('public', 'internal', 'confidential', 'secret')",
+            name="ck_source_registry_classification",
+        ),
+        Index("ix_source_registry_kind", "kind"),
+    )
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    display_name: Mapped[str] = mapped_column(String(256))
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    classification: Mapped[str] = mapped_column(String(32), default="internal")
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 # ---------------------------------------------------------------- instances
 class ObjectModel(Base):
     __tablename__ = "obj"
-    rid: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    rid: Mapped[str] = mapped_column(String(128), primary_key=True, default=_uuid)
     type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), index=True)
     primary_key: Mapped[dict] = mapped_column(JSON, default=dict)
     properties: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -127,9 +148,9 @@ class LinkModel(Base):
     __table_args__ = (UniqueConstraint("from_rid", "link_type", "to_rid", name="uq_obj_link_from_type_to"),)
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
-    from_rid: Mapped[str] = mapped_column(String(64), index=True)
+    from_rid: Mapped[str] = mapped_column(String(128), index=True)
     link_type: Mapped[str] = mapped_column(ForeignKey("link_type.key"), index=True)
-    to_rid: Mapped[str] = mapped_column(String(64), index=True)
+    to_rid: Mapped[str] = mapped_column(String(128), index=True)
     valid_from: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     valid_to: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -151,7 +172,7 @@ class EditLogModel(Base):
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     op: Mapped[str] = mapped_column(String(32))  # create|modify|link|unlink|delete
-    target_rid: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    target_rid: Mapped[str | None] = mapped_column(String(128), nullable=True)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     action_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     actor: Mapped[str] = mapped_column(String(128))

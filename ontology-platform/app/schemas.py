@@ -2,9 +2,76 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+_SENSITIVE_KEY_MARKERS = (
+    "auth",
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "apikey",
+    "privatekey",
+    "authorization",
+    "credential",
+)
+_APPROVED_SECRET_REF_SCHEMES = {"vault", "aws-secretsmanager", "azure-keyvault", "gcp-secret-manager"}
+_SENSITIVE_VALUE_PATTERNS = (
+    re.compile(r"\b(Bearer|Basic)\s+\S+", re.IGNORECASE),
+    re.compile(r"(password|passwd|token|secret|api[_-]?key)\s*[:=]\s*[^&\s]+", re.IGNORECASE),
+)
+
+
+def _normalized_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", key.lower())
+
+
+def _is_secret_ref_key(key: str) -> bool:
+    lowered = key.lower().replace("-", "_")
+    return lowered.endswith("_ref") or _normalized_key(key).endswith("ref")
+
+
+def _is_sensitive_key(key: str) -> bool:
+    normalized = _normalized_key(key)
+    return any(marker in normalized for marker in _SENSITIVE_KEY_MARKERS)
+
+
+def _is_valid_secret_ref(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    return urlsplit(value).scheme in _APPROVED_SECRET_REF_SCHEMES
+
+
+def _string_contains_secret(value: str) -> bool:
+    if "-----BEGIN " in value:
+        return True
+    if any(pattern.search(value) for pattern in _SENSITIVE_VALUE_PATTERNS):
+        return True
+    parsed = urlsplit(value)
+    return bool(parsed.scheme and (parsed.username or parsed.password))
+
+
+def _has_inline_secret(value: Any) -> bool:
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            sensitive_key = _is_sensitive_key(key)
+            if _is_secret_ref_key(key):
+                if sensitive_key and not _is_valid_secret_ref(nested):
+                    return True
+            elif sensitive_key:
+                return True
+            if _has_inline_secret(nested):
+                return True
+    elif isinstance(value, list):
+        return any(_has_inline_secret(item) for item in value)
+    elif isinstance(value, str):
+        return _string_contains_secret(value)
+    return False
 
 
 # ------------------------------------------------------------------ identity
@@ -26,6 +93,32 @@ class ObjectOut(BaseModel):
     links: dict[str, list[str]] = {}
     security: dict[str, Any] = {}
     provenance: dict[str, Any] = {}
+
+
+# ------------------------------------------------------------------ sources
+class SourceCreate(BaseModel):
+    key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    kind: Literal["csv", "jdbc", "rest"]
+    display_name: str = Field(..., max_length=256)
+    config: dict[str, Any] = Field(default_factory=dict)
+    classification: Literal["public", "internal", "confidential", "secret"] = "internal"
+
+    @field_validator("config")
+    @classmethod
+    def reject_inline_secrets(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if _has_inline_secret(value):
+            raise ValueError("source config must reference secrets by *_ref fields; inline secrets are not allowed")
+        return value
+
+
+class SourceOut(BaseModel):
+    key: str
+    kind: Literal["csv", "jdbc", "rest"]
+    display_name: str
+    config: dict[str, Any]
+    classification: str
+    created_by: str
+    created_at: dt.datetime
 
 
 # ------------------------------------------------------------------ ObjectSet

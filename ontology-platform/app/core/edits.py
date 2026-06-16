@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-EditOp = Literal["create", "modify", "link", "unlink", "delete"]
+EditOp = Literal["create", "modify", "link", "unlink", "delete", "register_source"]
 
 
 class Edit(BaseModel):
@@ -31,6 +31,12 @@ class Edit(BaseModel):
     from_rid: str | None = None
     link_type: str | None = None
     to_rid: str | None = None
+    # source registry
+    source_key: str | None = None
+    source_kind: str | None = None
+    display_name: str | None = None
+    config: dict[str, Any] = {}
+    classification: str | None = None
 
 
 # ---- convenience constructors ------------------------------------------------
@@ -55,3 +61,20 @@ def link(from_rid: str, link_type: str, to_rid: str) -> Edit:
 
 def unlink(from_rid: str, link_type: str, to_rid: str) -> Edit:
     return Edit(op="unlink", from_rid=from_rid, link_type=link_type, to_rid=to_rid)
+
+
+def register_source(
+    key: str,
+    kind: str,
+    display_name: str,
+    config: dict[str, Any],
+    classification: str,
+) -> Edit:
+    return Edit(
+        op="register_source",
+        source_key=key,
+        source_kind=kind,
+        display_name=display_name,
+        config=config,
+        classification=classification,
+    )

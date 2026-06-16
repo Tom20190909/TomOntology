@@ -59,7 +59,21 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
         fn = ACTION_FUNCTIONS.get(action_key)
         if fn is None:
             return ActionResult(status="denied", reason=f"no function bound to {action_key}")
-        proposed = fn(db, actor, req.input)
+        try:
+            proposed = fn(db, actor, req.input)
+        except ValueError as exc:
+            audit = write_audit(
+                db,
+                actor=actor.id,
+                action_key=action_key,
+                purpose=req.purpose,
+                decision={"allowed": False, "reason": str(exc)},
+                edits=[],
+                simulation={},
+                status="denied",
+            )
+            db.commit()
+            return ActionResult(status="denied", reason=str(exc), audit_id=audit.id)
 
         # 3. simulate (no side effects)
         sim = edit_engine.simulate(db, proposed)
@@ -109,13 +123,28 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
             )
 
         # 5. apply (idempotent) + audit
-        applied = edit_engine.apply(
-            db,
-            proposed,
-            actor=actor.id,
-            action_key=action_key,
-            idempotency_key=_idempotency_key(action_key, req.input),
-        )
+        try:
+            applied = edit_engine.apply(
+                db,
+                proposed,
+                actor=actor.id,
+                action_key=action_key,
+                idempotency_key=_idempotency_key(action_key, req.input),
+            )
+        except ValueError as exc:
+            db.rollback()
+            audit = write_audit(
+                db,
+                actor=actor.id,
+                action_key=action_key,
+                purpose=req.purpose,
+                decision={"allowed": False, "reason": str(exc)},
+                edits=[],
+                simulation=sim,
+                status="denied",
+            )
+            db.commit()
+            return ActionResult(status="denied", reason=str(exc), audit_id=audit.id)
         audit = write_audit(
             db,
             actor=actor.id,

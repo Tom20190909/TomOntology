@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,8 +10,17 @@ from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.db import get_db
-from app.models import ActionTypeModel, AuditLogModel, EditLogModel, ObjectModel, ObjectTypeModel
-from app.schemas import ActionInvoke, ActionResult, Actor, ObjectOut, ObjectSetQuery, ObjectSetResult
+from app.models import ActionTypeModel, AuditLogModel, EditLogModel, ObjectModel, ObjectTypeModel, SourceRegistryModel
+from app.schemas import (
+    ActionInvoke,
+    ActionResult,
+    Actor,
+    ObjectOut,
+    ObjectSetQuery,
+    ObjectSetResult,
+    SourceCreate,
+    SourceOut,
+)
 
 router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
@@ -42,6 +51,61 @@ def get_object_type(key: str, db: DbSession) -> dict:
 def list_action_types(db: DbSession) -> list[dict]:
     rows = db.execute(select(ActionTypeModel)).scalars().all()
     return [{"key": r.key, "displayName": r.display_name, "targetType": r.target_type, **r.definition} for r in rows]
+
+
+# ----------------------------------------------------------------- Source Registry
+SOURCE_REGISTER_ACTION = "source.register"
+SourceKind = Literal["csv", "jdbc", "rest"]
+
+
+def _is_admin(actor: Actor) -> bool:
+    return "admin" in actor.roles
+
+
+def _source_out(source: SourceRegistryModel) -> SourceOut:
+    return SourceOut(
+        key=source.key,
+        kind=cast(SourceKind, source.kind),
+        display_name=source.display_name,
+        config=source.config,
+        classification=source.classification,
+        created_by=source.created_by,
+        created_at=source.created_at,
+    )
+
+
+@router.get("/sources", response_model=list[SourceOut])
+def list_sources(db: DbSession, actor: CurrentActor) -> list[SourceOut]:
+    if not _is_admin(actor):
+        raise HTTPException(403, "source registry requires admin role")
+    rows = db.execute(select(SourceRegistryModel).order_by(SourceRegistryModel.key)).scalars().all()
+    return [_source_out(row) for row in rows]
+
+
+@router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
+def create_source(req: SourceCreate, db: DbSession, actor: CurrentActor) -> SourceOut:
+    if db.get(SourceRegistryModel, req.key):
+        raise HTTPException(409, "source already registered")
+
+    action = db.get(ActionTypeModel, SOURCE_REGISTER_ACTION)
+    if action is None:
+        raise HTTPException(500, "source.register action type is not installed")
+
+    result = action_runtime.invoke(
+        db,
+        action,
+        actor,
+        ActionInvoke(input=req.model_dump(), purpose=None, dry_run=False, approve=False),
+    )
+    if result.status == "denied":
+        raise HTTPException(403, result.reason or "source registration denied")
+    if result.status != "applied":
+        raise HTTPException(409, result.reason or "source registration was not applied")
+
+    source = db.get(SourceRegistryModel, req.key)
+    if source is None:
+        raise HTTPException(500, "source registration applied but source was not found")
+    return _source_out(source)
 
 
 # ----------------------------------------------------------------- ObjectSet

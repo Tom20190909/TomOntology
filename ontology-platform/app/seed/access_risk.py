@@ -68,6 +68,21 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
         "Person",
         {"input": {"person_rid": "Person", "reason": "string"}},
     ),
+    (
+        "source.register",
+        "Register Source",
+        "Asset",
+        {
+            "input": {
+                "key": "string",
+                "kind": "csv|jdbc|rest",
+                "display_name": "string",
+                "config": "json",
+                "classification": "public|internal|confidential|secret",
+            },
+            "platform_action": True,
+        },
+    ),
 ]
 
 

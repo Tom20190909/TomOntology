@@ -37,6 +37,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "edit_log",
         "audit_log",
         "outbox",
+        "source_registry",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
@@ -95,6 +96,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "current_setting('app.clearance', true)" in rendered
     assert "REVOKE UPDATE, DELETE ON audit_log FROM PUBLIC" in rendered
     assert "CREATE TRIGGER audit_log_no_update_delete" in rendered
+    assert "CREATE TABLE source_registry" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

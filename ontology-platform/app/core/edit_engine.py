@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.edits import Edit
 from app.core.tracing import tracer
-from app.models import EditLogModel, LinkModel, ObjectModel, OutboxModel
+from app.models import EditLogModel, LinkModel, ObjectModel, OutboxModel, SourceRegistryModel
 
 
 def simulate(db: Session, edits: list[Edit]) -> dict:
@@ -33,6 +33,8 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
             changes.append({"op": e.op, "from": e.from_rid, "link": e.link_type, "to": e.to_rid})
         elif e.op == "delete":
             changes.append({"op": "delete", "rid": e.target_rid})
+        elif e.op == "register_source":
+            changes.append({"op": "register_source", "key": e.source_key, "kind": e.source_kind})
     return {"changes": changes, "count": len(changes)}
 
 
@@ -98,12 +100,27 @@ def apply(
                 obj = db.get(ObjectModel, e.target_rid)
                 if obj:
                     obj.deleted = True
+            elif e.op == "register_source":
+                if e.source_key is None or e.source_kind is None or e.display_name is None:
+                    raise ValueError("register_source edit is missing required source metadata")
+                if db.get(SourceRegistryModel, e.source_key):
+                    raise ValueError(f"source already exists: {e.source_key}")
+                db.add(
+                    SourceRegistryModel(
+                        key=e.source_key,
+                        kind=e.source_kind,
+                        display_name=e.display_name,
+                        config=e.config,
+                        classification=e.classification or "internal",
+                        created_by=actor,
+                    )
+                )
 
             payload = e.model_dump(exclude_none=True)
             db.add(
                 EditLogModel(
                     op=e.op,
-                    target_rid=e.target_rid or e.rid or e.from_rid,
+                    target_rid=e.target_rid or e.rid or e.from_rid or e.source_key,
                     payload=payload,
                     action_key=action_key,
                     actor=actor,

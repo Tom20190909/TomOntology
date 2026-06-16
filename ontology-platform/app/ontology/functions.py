@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core import edits as E
 from app.core.edits import Edit
 from app.models import LinkModel, ObjectModel
-from app.schemas import Actor
+from app.schemas import Actor, SourceCreate
 
 
 # ----------------------------------------------------------- derived properties
@@ -57,8 +57,22 @@ def _request_review(db: Session, actor: Actor, inp: dict) -> list[Edit]:
     return [finding, E.link(finding.rid, "aboutPerson", inp["person_rid"])]
 
 
+def _register_source(db: Session, actor: Actor, inp: dict) -> list[Edit]:
+    source = SourceCreate.model_validate(inp)
+    return [
+        E.register_source(
+            key=source.key,
+            kind=source.kind,
+            display_name=source.display_name,
+            config=source.config,
+            classification=source.classification,
+        )
+    ]
+
+
 ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "asset.revoke_access": _revoke_access,
     "risk.mark_false_positive": _mark_false_positive,
     "access.request_review": _request_review,
+    "source.register": _register_source,
 }
