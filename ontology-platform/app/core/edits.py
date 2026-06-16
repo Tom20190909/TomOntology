@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-EditOp = Literal["create", "modify", "link", "unlink", "delete", "register_source"]
+EditOp = Literal["create", "modify", "link", "unlink", "delete", "register_source", "land_raw_batch"]
 
 
 class Edit(BaseModel):
@@ -37,6 +37,11 @@ class Edit(BaseModel):
     display_name: str | None = None
     config: dict[str, Any] = {}
     classification: str | None = None
+    # raw landing
+    batch_key: str | None = None
+    source_version: int | None = None
+    rows: list[dict[str, Any]] = []
+    status: str | None = None
 
 
 # ---- convenience constructors ------------------------------------------------
@@ -77,4 +82,23 @@ def register_source(
         display_name=display_name,
         config=config,
         classification=classification,
+    )
+
+
+def land_raw_batch(
+    source_key: str,
+    batch_key: str,
+    source_version: int,
+    rows: list[dict[str, Any]],
+    provenance: dict[str, Any],
+    status: str,
+) -> Edit:
+    return Edit(
+        op="land_raw_batch",
+        source_key=source_key,
+        batch_key=batch_key,
+        source_version=source_version,
+        rows=rows,
+        provenance=provenance,
+        status=status,
     )

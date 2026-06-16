@@ -121,6 +121,26 @@ class SourceOut(BaseModel):
     created_at: dt.datetime
 
 
+# ------------------------------------------------------------------ raw landing
+class RawBatchCreate(BaseModel):
+    batch_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    source_version: int = Field(default=1, ge=1)
+    rows: list[dict[str, Any]] = Field(..., min_length=1)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["landed", "quarantined", "rejected"] = "landed"
+
+
+class RawBatchOut(BaseModel):
+    key: str
+    source_key: str
+    source_version: int
+    status: str
+    row_count: int
+    provenance: dict[str, Any]
+    created_by: str
+    created_at: dt.datetime
+
+
 # ------------------------------------------------------------------ ObjectSet
 class ObjectSetOp(BaseModel):
     """One algebra step. The pipeline is evaluated left-to-right."""

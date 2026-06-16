@@ -14,7 +14,23 @@ from sqlalchemy.orm import Session
 
 from app.core.edits import Edit
 from app.core.tracing import tracer
-from app.models import EditLogModel, LinkModel, ObjectModel, OutboxModel, SourceRegistryModel
+from app.models import (
+    EditLogModel,
+    LinkModel,
+    ObjectModel,
+    OutboxModel,
+    RawBatchModel,
+    RawRowModel,
+    SourceRegistryModel,
+)
+
+
+def audit_payload(edit: Edit) -> dict:
+    if edit.op == "land_raw_batch":
+        payload = edit.model_dump(exclude_none=True, exclude={"rows"})
+        payload["row_count"] = len(edit.rows)
+        return payload
+    return edit.model_dump(exclude_none=True)
 
 
 def simulate(db: Session, edits: list[Edit]) -> dict:
@@ -35,6 +51,8 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
             changes.append({"op": "delete", "rid": e.target_rid})
         elif e.op == "register_source":
             changes.append({"op": "register_source", "key": e.source_key, "kind": e.source_kind})
+        elif e.op == "land_raw_batch":
+            changes.append({"op": "land_raw_batch", "key": e.batch_key, "source": e.source_key, "rows": len(e.rows)})
     return {"changes": changes, "count": len(changes)}
 
 
@@ -115,12 +133,41 @@ def apply(
                         created_by=actor,
                     )
                 )
+            elif e.op == "land_raw_batch":
+                if e.source_key is None or e.batch_key is None:
+                    raise ValueError("land_raw_batch edit is missing source or batch key")
+                if db.get(SourceRegistryModel, e.source_key) is None:
+                    raise ValueError(f"source not found: {e.source_key}")
+                if db.get(RawBatchModel, e.batch_key):
+                    raise ValueError(f"raw batch already exists: {e.batch_key}")
+                db.add(
+                    RawBatchModel(
+                        key=e.batch_key,
+                        source_key=e.source_key,
+                        source_version=e.source_version or 1,
+                        status=e.status or "landed",
+                        row_count=len(e.rows),
+                        provenance=e.provenance,
+                        created_by=actor,
+                    )
+                )
+                for ordinal, row in enumerate(e.rows):
+                    db.add(
+                        RawRowModel(
+                            batch_key=e.batch_key,
+                            source_key=e.source_key,
+                            ordinal=ordinal,
+                            data=row,
+                            provenance={"batch_key": e.batch_key, "source_key": e.source_key, "ordinal": ordinal},
+                            status=e.status or "landed",
+                        )
+                    )
 
-            payload = e.model_dump(exclude_none=True)
+            payload = audit_payload(e)
             db.add(
                 EditLogModel(
                     op=e.op,
-                    target_rid=e.target_rid or e.rid or e.from_rid or e.source_key,
+                    target_rid=e.target_rid or e.rid or e.from_rid or e.batch_key or e.source_key,
                     payload=payload,
                     action_key=action_key,
                     actor=actor,

@@ -10,7 +10,15 @@ from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.db import get_db
-from app.models import ActionTypeModel, AuditLogModel, EditLogModel, ObjectModel, ObjectTypeModel, SourceRegistryModel
+from app.models import (
+    ActionTypeModel,
+    AuditLogModel,
+    EditLogModel,
+    ObjectModel,
+    ObjectTypeModel,
+    RawBatchModel,
+    SourceRegistryModel,
+)
 from app.schemas import (
     ActionInvoke,
     ActionResult,
@@ -18,6 +26,8 @@ from app.schemas import (
     ObjectOut,
     ObjectSetQuery,
     ObjectSetResult,
+    RawBatchCreate,
+    RawBatchOut,
     SourceCreate,
     SourceOut,
 )
@@ -55,6 +65,7 @@ def list_action_types(db: DbSession) -> list[dict]:
 
 # ----------------------------------------------------------------- Source Registry
 SOURCE_REGISTER_ACTION = "source.register"
+SOURCE_LAND_RAW_BATCH_ACTION = "source.land_raw_batch"
 SourceKind = Literal["csv", "jdbc", "rest"]
 
 
@@ -71,6 +82,19 @@ def _source_out(source: SourceRegistryModel) -> SourceOut:
         classification=source.classification,
         created_by=source.created_by,
         created_at=source.created_at,
+    )
+
+
+def _raw_batch_out(batch: RawBatchModel) -> RawBatchOut:
+    return RawBatchOut(
+        key=batch.key,
+        source_key=batch.source_key,
+        source_version=batch.source_version,
+        status=batch.status,
+        row_count=batch.row_count,
+        provenance=batch.provenance,
+        created_by=batch.created_by,
+        created_at=batch.created_at,
     )
 
 
@@ -106,6 +130,38 @@ def create_source(req: SourceCreate, db: DbSession, actor: CurrentActor) -> Sour
     if source is None:
         raise HTTPException(500, "source registration applied but source was not found")
     return _source_out(source)
+
+
+@router.post("/sources/{source_key}/raw-batches", response_model=RawBatchOut, status_code=status.HTTP_201_CREATED)
+def land_raw_batch(source_key: str, req: RawBatchCreate, db: DbSession, actor: CurrentActor) -> RawBatchOut:
+    if not _is_admin(actor):
+        raise HTTPException(403, "raw landing requires admin role")
+    if db.get(SourceRegistryModel, source_key) is None:
+        raise HTTPException(404, "source not found")
+    if db.get(RawBatchModel, req.batch_key):
+        raise HTTPException(409, "raw batch already landed")
+
+    action = db.get(ActionTypeModel, SOURCE_LAND_RAW_BATCH_ACTION)
+    if action is None:
+        raise HTTPException(500, "source.land_raw_batch action type is not installed")
+
+    action_input = req.model_dump()
+    action_input["source_key"] = source_key
+    result = action_runtime.invoke(
+        db,
+        action,
+        actor,
+        ActionInvoke(input=action_input, purpose=None, dry_run=False, approve=False),
+    )
+    if result.status == "denied":
+        raise HTTPException(403, result.reason or "raw landing denied")
+    if result.status != "applied":
+        raise HTTPException(409, result.reason or "raw landing was not applied")
+
+    batch = db.get(RawBatchModel, req.batch_key)
+    if batch is None:
+        raise HTTPException(500, "raw landing applied but batch was not found")
+    return _raw_batch_out(batch)
 
 
 # ----------------------------------------------------------------- ObjectSet

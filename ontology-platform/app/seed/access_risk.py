@@ -83,25 +83,51 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
             "platform_action": True,
         },
     ),
+    (
+        "source.land_raw_batch",
+        "Land Raw Batch",
+        "Asset",
+        {
+            "input": {
+                "source_key": "string",
+                "batch_key": "string",
+                "source_version": "int",
+                "rows": "json[]",
+                "provenance": "json",
+                "status": "landed|quarantined|rejected",
+            },
+            "platform_action": True,
+        },
+    ),
 ]
 
 
 def seed(db: Session) -> None:
-    if db.execute(select(ObjectTypeModel.key)).first():
-        return  # already seeded
-
     for key, name, defn in OBJECT_TYPES:
-        db.add(ObjectTypeModel(key=key, display_name=name, definition=defn))
+        if db.get(ObjectTypeModel, key) is None:
+            db.add(ObjectTypeModel(key=key, display_name=name, definition=defn))
     for ot, k, dt, cls, wm, expr in PROPERTIES:
-        db.add(
-            PropertyTypeModel(
-                object_type_key=ot, key=k, data_type=dt, classification=cls, write_mode=wm, derived_expr=expr
+        exists = db.execute(
+            select(PropertyTypeModel.id).where(PropertyTypeModel.object_type_key == ot, PropertyTypeModel.key == k)
+        ).first()
+        if exists is None:
+            db.add(
+                PropertyTypeModel(
+                    object_type_key=ot, key=k, data_type=dt, classification=cls, write_mode=wm, derived_expr=expr
+                )
             )
-        )
     for k, ft, tt, card in LINK_TYPES:
-        db.add(LinkTypeModel(key=k, from_type=ft, to_type=tt, cardinality=card))
+        if db.get(LinkTypeModel, k) is None:
+            db.add(LinkTypeModel(key=k, from_type=ft, to_type=tt, cardinality=card))
     for k, name, tt, action_defn in ACTION_TYPES:
-        db.add(ActionTypeModel(key=k, display_name=name, target_type=tt, definition=action_defn))
+        if db.get(ActionTypeModel, k) is None:
+            db.add(ActionTypeModel(key=k, display_name=name, target_type=tt, definition=action_defn))
+
+    db.flush()
+
+    if db.execute(select(ObjectModel.rid)).first():
+        db.commit()
+        return  # instances already seeded
 
     # ---- instances ----
     p1 = ObjectModel(

@@ -128,6 +128,40 @@ class SourceRegistryModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class RawBatchModel(Base):
+    __tablename__ = "raw_batch"
+    __table_args__ = (
+        CheckConstraint("status IN ('landed', 'quarantined', 'rejected')", name="ck_raw_batch_status"),
+        Index("ix_raw_batch_source_key_created_at", "source_key", "created_at"),
+    )
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    source_key: Mapped[str] = mapped_column(ForeignKey("source_registry.key"), index=True)
+    source_version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(32), default="landed")
+    row_count: Mapped[int] = mapped_column(Integer, default=0)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class RawRowModel(Base):
+    __tablename__ = "raw_row"
+    __table_args__ = (
+        UniqueConstraint("batch_key", "ordinal", name="uq_raw_row_batch_ordinal"),
+        Index("ix_raw_row_batch_key", "batch_key"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    batch_key: Mapped[str] = mapped_column(ForeignKey("raw_batch.key"), nullable=False)
+    source_key: Mapped[str] = mapped_column(ForeignKey("source_registry.key"), nullable=False)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="landed")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 # ---------------------------------------------------------------- instances
 class ObjectModel(Base):
     __tablename__ = "obj"

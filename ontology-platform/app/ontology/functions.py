@@ -14,8 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.core import edits as E
 from app.core.edits import Edit
-from app.models import LinkModel, ObjectModel
-from app.schemas import Actor, SourceCreate
+from app.models import LinkModel, ObjectModel, SourceRegistryModel
+from app.schemas import Actor, RawBatchCreate, SourceCreate
 
 
 # ----------------------------------------------------------- derived properties
@@ -70,9 +70,29 @@ def _register_source(db: Session, actor: Actor, inp: dict) -> list[Edit]:
     ]
 
 
+def _land_raw_batch(db: Session, actor: Actor, inp: dict) -> list[Edit]:
+    source_key = inp.get("source_key")
+    if not isinstance(source_key, str):
+        raise ValueError("source_key is required")
+    if db.get(SourceRegistryModel, source_key) is None:
+        raise ValueError(f"source not found: {source_key}")
+    batch = RawBatchCreate.model_validate(inp)
+    return [
+        E.land_raw_batch(
+            source_key=source_key,
+            batch_key=batch.batch_key,
+            source_version=batch.source_version,
+            rows=batch.rows,
+            provenance=batch.provenance,
+            status=batch.status,
+        )
+    ]
+
+
 ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "asset.revoke_access": _revoke_access,
     "risk.mark_false_positive": _mark_false_positive,
     "access.request_review": _request_review,
     "source.register": _register_source,
+    "source.land_raw_batch": _land_raw_batch,
 }

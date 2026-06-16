@@ -83,6 +83,8 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
         target_levels = _input_rid_classifications(db, req.input)
         needs_approval = any(lv in gate_levels for lv in target_levels)
 
+        proposed_payloads = [edit_engine.audit_payload(e) for e in proposed]
+
         if req.dry_run:
             audit = write_audit(
                 db,
@@ -90,14 +92,14 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 action_key=action_key,
                 purpose=req.purpose,
                 decision={"allowed": True, "needs_approval": needs_approval},
-                edits=[e.model_dump(exclude_none=True) for e in proposed],
+                edits=proposed_payloads,
                 simulation=sim,
                 status="simulated",
             )
             db.commit()
             return ActionResult(
                 status="simulated",
-                edits=[e.model_dump(exclude_none=True) for e in proposed],
+                edits=proposed_payloads,
                 simulation=sim,
                 audit_id=audit.id,
                 reason="dry_run" + (" (approval would be required)" if needs_approval else ""),
