@@ -4,7 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,12 +42,44 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
     assert {"valid_time", "system_time"} <= obj_columns
 
+    audit_columns = {column["name"] for column in inspector.get_columns("audit_log")}
+    assert {"prev_hash", "row_hash"} <= audit_columns
+
     edit_indexes = inspector.get_indexes("edit_log")
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
 
     command.downgrade(cfg, "base")
     inspector = inspect(engine)
     assert "obj" not in inspector.get_table_names()
+
+
+def test_audit_hash_migration_backfills_existing_rows(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'audit_backfill.db'}"
+    cfg = _alembic_config(database_url)
+    engine = create_engine(database_url)
+
+    command.upgrade(cfg, "0001_initial")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO audit_log
+                  (actor, action_key, purpose, decision, edits, simulation, status)
+                VALUES
+                  ('bob', 'risk.mark_false_positive', 'security_investigation',
+                   '{"allowed": true}', '[]', '{}', 'applied')
+                """
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    from sqlalchemy.orm import Session
+
+    from app.core.audit import verify_audit_chain
+
+    with Session(engine) as db:
+        assert verify_audit_chain(db) is True
 
 
 def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
@@ -62,12 +94,13 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ALTER TABLE obj ENABLE ROW LEVEL SECURITY" in rendered
     assert "current_setting('app.clearance', true)" in rendered
     assert "REVOKE UPDATE, DELETE ON audit_log FROM PUBLIC" in rendered
+    assert "CREATE TRIGGER audit_log_no_update_delete" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:
-    versions = sorted((PROJECT_ROOT / "migrations" / "versions").glob("*.py"))
-    assert len(versions) == 1
-    migration_sql = versions[0].read_text(encoding="utf-8")
+    migration_sql = (PROJECT_ROOT / "migrations" / "versions" / "0001_initial_production_schema.py").read_text(
+        encoding="utf-8"
+    )
 
     assert 'postgresql_using="gin"' in migration_sql
     assert "ALTER TABLE obj ENABLE ROW LEVEL SECURITY" in migration_sql

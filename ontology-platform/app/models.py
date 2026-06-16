@@ -173,6 +173,8 @@ class AuditLogModel(Base):
     edits: Mapped[list] = mapped_column(JSON, default=list)  # applied edits
     simulation: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32))  # applied|simulated|denied|pending_approval
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    row_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class OutboxModel(Base):
