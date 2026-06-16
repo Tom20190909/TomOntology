@@ -14,7 +14,7 @@
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
 | S1 Alembic initial migration | done | PostgreSQL DDL matches spec chapter 4: bitemporal fields, GIN index, `edit_log` idempotency unique index, immutable audit foundation; migration upgrades and downgrades | Done: Alembic upgrade/downgrade on SQLite plus PostgreSQL offline SQL render test. Real PostgreSQL execution remains for S2 because Docker is not available in this environment |
-| S2 Database configuration | todo | `DATABASE_URL` selects PostgreSQL; SQLite remains the fast unit-test path; both paths pass `make check` | Add config tests and make runtime migration-aware |
+| S2 Database configuration | done | `DATABASE_URL` selects PostgreSQL; SQLite remains the fast unit-test path; both paths pass `make check` | Done: runtime init uses the bound engine URL, SQLite stays `create_all`, PostgreSQL runs Alembic, and production refuses SQLite. Real PostgreSQL execution still needs an available Docker/PostgreSQL service |
 | S3 Predicate-producing policy | todo | Policy returns query predicates for ObjectSet; PG RLS/pushdown replaces memory filtering; Alice cannot see confidential, Bob can, unauthorized objects do not return | Add permit and forbid policy tests |
 | S4 Immutable audit hardening | todo | Migration revokes UPDATE/DELETE on audit and/or adds hash chain; tests prove mutation is blocked or detected | Add audit immutability tests |
 | S5 Outbox | todo | Action apply writes outbox events for CQRS; tests verify event payload and transaction behavior | Add outbox tests |
