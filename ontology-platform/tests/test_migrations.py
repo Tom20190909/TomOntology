@@ -42,6 +42,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "raw_row",
         "raw_quality_decision",
         "entity_resolution_candidate",
+        "projection_checkpoint",
+        "object_search_projection",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
@@ -110,6 +112,11 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE entity_resolution_candidate" in rendered
     assert "ck_er_candidate_distinct_rids" in rendered
     assert "ck_er_candidate_confidence_range" in rendered
+    assert "CREATE TABLE projection_checkpoint" in rendered
+    assert "CREATE TABLE object_search_projection" in rendered
+    assert "CREATE INDEX ix_outbox_published_id" in rendered
+    assert "ALTER TABLE object_search_projection ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY object_search_projection_visibility" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

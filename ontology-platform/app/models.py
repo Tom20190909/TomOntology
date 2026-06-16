@@ -287,8 +287,36 @@ class AuditLogModel(Base):
 
 class OutboxModel(Base):
     __tablename__ = "outbox"
+    __table_args__ = (Index("ix_outbox_published_id", "published", "id"),)
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     topic: Mapped[str] = mapped_column(String(256))
     payload: Mapped[dict] = mapped_column(JSON)
     published: Mapped[bool] = mapped_column(Boolean, default=False)
     ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ProjectionCheckpointModel(Base):
+    __tablename__ = "projection_checkpoint"
+
+    name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    last_outbox_id: Mapped[int] = mapped_column(ID_TYPE, default=0)
+    processed_count: Mapped[int] = mapped_column(Integer, default=0)
+    lag_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ObjectSearchProjectionModel(Base):
+    __tablename__ = "object_search_projection"
+    __table_args__ = (
+        Index("ix_object_search_projection_type", "type"),
+        Index("ix_object_search_projection_projected_outbox_id", "projected_outbox_id"),
+    )
+
+    rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), primary_key=True)
+    type: Mapped[str] = mapped_column(String(128))
+    primary_key: Mapped[dict] = mapped_column(JSON, default=dict)
+    properties: Mapped[dict] = mapped_column(JSON, default=dict)
+    security: Mapped[dict] = mapped_column(JSON, default=dict)
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    projected_outbox_id: Mapped[int] = mapped_column(ForeignKey("outbox.id"), nullable=False)
+    projected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
