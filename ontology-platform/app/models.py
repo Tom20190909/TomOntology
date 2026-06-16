@@ -196,7 +196,7 @@ class EntityResolutionCandidateModel(Base):
         CheckConstraint("left_rid <> right_rid", name="ck_er_candidate_distinct_rids"),
         CheckConstraint("confidence > 0 AND confidence < 1", name="ck_er_candidate_confidence_range"),
         CheckConstraint("match_kind IN ('weak')", name="ck_er_candidate_match_kind"),
-        CheckConstraint("status IN ('pending')", name="ck_er_candidate_status"),
+        CheckConstraint("status IN ('pending', 'accepted')", name="ck_er_candidate_status"),
         Index("ix_er_candidate_status_created_at", "status", "created_at"),
         Index("ix_er_candidate_left_rid", "left_rid"),
         Index("ix_er_candidate_right_rid", "right_rid"),

@@ -49,7 +49,7 @@ def upgrade() -> None:
         sa.CheckConstraint("left_rid <> right_rid", name="ck_er_candidate_distinct_rids"),
         sa.CheckConstraint("confidence > 0 AND confidence < 1", name="ck_er_candidate_confidence_range"),
         sa.CheckConstraint("match_kind IN ('weak')", name="ck_er_candidate_match_kind"),
-        sa.CheckConstraint("status IN ('pending')", name="ck_er_candidate_status"),
+        sa.CheckConstraint("status IN ('pending', 'accepted')", name="ck_er_candidate_status"),
     )
     op.create_index(
         "ix_er_candidate_status_created_at",

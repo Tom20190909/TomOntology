@@ -125,6 +125,20 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
             "platform_action": True,
         },
     ),
+    (
+        "identity.merge_identity",
+        "Merge Identity",
+        "Person",
+        {
+            "input": {
+                "candidate_id": "int",
+                "survivor_rid": "Person",
+                "superseded_rid": "Person",
+                "reason": "string",
+            },
+            "platform_action": True,
+        },
+    ),
 ]
 
 

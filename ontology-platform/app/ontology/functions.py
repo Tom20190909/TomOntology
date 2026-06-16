@@ -17,7 +17,15 @@ from app.core import edits as E
 from app.core.edits import Edit
 from app.ingest.quality import evaluate_quality_rules
 from app.mapping.materialize import materialize_clean_rows
-from app.models import LinkModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel, SourceRegistryModel
+from app.models import (
+    EntityResolutionCandidateModel,
+    LinkModel,
+    ObjectModel,
+    RawBatchModel,
+    RawQualityDecisionModel,
+    RawRowModel,
+    SourceRegistryModel,
+)
 from app.schemas import Actor, RawBatchCreate, SourceCreate
 
 
@@ -178,6 +186,58 @@ def _materialize_mapping(db: Session, actor: Actor, inp: dict) -> list[Edit]:
     return materialize_clean_rows(db, batch_key, rule_version, mapping)
 
 
+def _merge_identity(db: Session, actor: Actor, inp: dict) -> list[Edit]:
+    candidate_id = inp.get("candidate_id")
+    survivor_rid = inp.get("survivor_rid")
+    superseded_rid = inp.get("superseded_rid")
+    reason = inp.get("reason", "identity merge")
+    if not isinstance(candidate_id, int):
+        raise ValueError("candidate_id is required")
+    if not isinstance(survivor_rid, str) or not isinstance(superseded_rid, str):
+        raise ValueError("survivor_rid and superseded_rid are required")
+    if survivor_rid == superseded_rid:
+        raise ValueError("survivor and superseded objects must differ")
+    if not isinstance(reason, str) or not reason:
+        raise ValueError("reason is required")
+
+    candidate = db.get(EntityResolutionCandidateModel, candidate_id)
+    if candidate is None:
+        raise ValueError("entity resolution candidate not found")
+    if candidate.left_rid != survivor_rid or candidate.right_rid != superseded_rid:
+        raise ValueError("merge direction must match the candidate pair")
+
+    survivor = db.get(ObjectModel, survivor_rid)
+    superseded = db.get(ObjectModel, superseded_rid)
+    if survivor is None or superseded is None or survivor.deleted:
+        raise ValueError("merge objects must exist")
+    if survivor.type != superseded.type or survivor.type != candidate.object_type:
+        raise ValueError("merge objects must have the candidate object type")
+    if superseded.deleted and superseded.properties.get("mergedInto") == survivor_rid:
+        return []
+    if candidate.status != "pending":
+        raise ValueError("pending entity resolution candidate not found")
+    if superseded.deleted:
+        raise ValueError("superseded object is already deleted")
+
+    return [
+        E.modify(superseded_rid, "mergedInto", survivor_rid),
+        E.modify(superseded_rid, "mergeReason", reason),
+        E.resolve_er_candidate(
+            candidate_id,
+            "accepted",
+            {
+                "left_rid": candidate.left_rid,
+                "right_rid": candidate.right_rid,
+                "object_type": candidate.object_type,
+                "match_kind": candidate.match_kind,
+                "confidence": candidate.confidence,
+                "match_version": candidate.match_version,
+            },
+        ),
+        E.delete(superseded_rid),
+    ]
+
+
 ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "asset.revoke_access": _revoke_access,
     "risk.mark_false_positive": _mark_false_positive,
@@ -186,4 +246,5 @@ ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "source.land_raw_batch": _land_raw_batch,
     "mapping.evaluate_quality": _evaluate_quality,
     "mapping.materialize": _materialize_mapping,
+    "identity.merge_identity": _merge_identity,
 }

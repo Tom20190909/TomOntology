@@ -21,6 +21,7 @@ EditOp = Literal[
     "land_raw_batch",
     "record_quality_decisions",
     "record_er_candidates",
+    "resolve_er_candidate",
 ]
 
 
@@ -57,6 +58,9 @@ class Edit(BaseModel):
     quality_decisions: list[dict[str, Any]] = []
     # entity resolution
     er_candidates: list[dict[str, Any]] = []
+    candidate_id: int | None = None
+    candidate: dict[str, Any] = {}
+    resolution: str | None = None
 
 
 # ---- convenience constructors ------------------------------------------------
@@ -89,6 +93,10 @@ def link(from_rid: str, link_type: str, to_rid: str) -> Edit:
 
 def unlink(from_rid: str, link_type: str, to_rid: str) -> Edit:
     return Edit(op="unlink", from_rid=from_rid, link_type=link_type, to_rid=to_rid)
+
+
+def delete(target_rid: str) -> Edit:
+    return Edit(op="delete", target_rid=target_rid)
 
 
 def register_source(
@@ -144,3 +152,7 @@ def record_quality_decisions(
 
 def record_er_candidates(candidates: list[dict[str, Any]]) -> Edit:
     return Edit(op="record_er_candidates", er_candidates=candidates)
+
+
+def resolve_er_candidate(candidate_id: int, resolution: str, candidate: dict[str, Any]) -> Edit:
+    return Edit(op="resolve_er_candidate", candidate_id=candidate_id, resolution=resolution, candidate=candidate)

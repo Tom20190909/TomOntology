@@ -75,6 +75,8 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
             )
         elif e.op == "record_er_candidates":
             changes.append({"op": "record_er_candidates", "candidates": len(e.er_candidates)})
+        elif e.op == "resolve_er_candidate":
+            changes.append({"op": "resolve_er_candidate", "candidate_id": e.candidate_id, "resolution": e.resolution})
     return {"changes": changes, "count": len(changes)}
 
 
@@ -139,8 +141,9 @@ def apply(
                 db.query(LinkModel).filter_by(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid).delete()
             elif e.op == "delete":
                 obj = db.get(ObjectModel, e.target_rid)
-                if obj:
-                    obj.deleted = True
+                if obj is None or obj.deleted:
+                    raise ValueError(f"delete target not found: {e.target_rid}")
+                obj.deleted = True
             elif e.op == "register_source":
                 if e.source_key is None or e.source_kind is None or e.display_name is None:
                     raise ValueError("register_source edit is missing required source metadata")
@@ -290,6 +293,13 @@ def apply(
                     continue
                 payload_override = audit_payload(e)
                 payload_override["candidate_count"] = inserted_count
+            elif e.op == "resolve_er_candidate":
+                if e.candidate_id is None or e.resolution != "accepted":
+                    raise ValueError("entity resolution candidate resolution is invalid")
+                resolved_candidate = db.get(EntityResolutionCandidateModel, e.candidate_id)
+                if resolved_candidate is None or resolved_candidate.status != "pending":
+                    raise ValueError("pending entity resolution candidate not found")
+                resolved_candidate.status = "accepted"
 
             payload = payload_override or audit_payload(e)
             db.add(
