@@ -9,11 +9,11 @@ Compensation = applying the inverse Edits (helper provided).
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.edits import Edit
-from app.models import EditLogModel, LinkModel, ObjectModel
+from app.models import EditLogModel, LinkModel, ObjectModel, OutboxModel
 
 
 def simulate(db: Session, edits: list[Edit]) -> dict:
@@ -38,7 +38,16 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
 def _already_applied(db: Session, idempotency_key: str | None) -> bool:
     if not idempotency_key:
         return False
-    stmt = select(EditLogModel.id).where(EditLogModel.idempotency_key == idempotency_key).limit(1)
+    stmt = (
+        select(EditLogModel.id)
+        .where(
+            or_(
+                EditLogModel.idempotency_key == idempotency_key,
+                EditLogModel.idempotency_key.like(f"{idempotency_key}:%"),
+            )
+        )
+        .limit(1)
+    )
     return db.execute(stmt).first() is not None
 
 
@@ -55,7 +64,7 @@ def apply(
         return []  # idempotent no-op
 
     applied: list[dict] = []
-    for e in edits:
+    for index, e in enumerate(edits):
         if e.op == "create":
             db.add(
                 ObjectModel(
@@ -92,8 +101,20 @@ def apply(
                 payload=payload,
                 action_key=action_key,
                 actor=actor,
-                idempotency_key=idempotency_key,
+                idempotency_key=f"{idempotency_key}:{index}" if idempotency_key else None,
             )
         )
         applied.append(payload)
+    if applied:
+        db.add(
+            OutboxModel(
+                topic="ontology.edits.applied",
+                payload={
+                    "actor": actor,
+                    "action_key": action_key,
+                    "idempotency_key": idempotency_key,
+                    "edits": applied,
+                },
+            )
+        )
     return applied
