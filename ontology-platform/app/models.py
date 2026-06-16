@@ -21,6 +21,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -160,6 +161,31 @@ class RawRowModel(Base):
     provenance: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32), default="landed")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class RawQualityDecisionModel(Base):
+    __tablename__ = "raw_quality_decision"
+    __table_args__ = (
+        UniqueConstraint("batch_key", "row_ordinal", "rule_version", name="uq_quality_decision_batch_row_version"),
+        ForeignKeyConstraint(
+            ["batch_key", "row_ordinal"],
+            ["raw_row.batch_key", "raw_row.ordinal"],
+            name="fk_quality_decision_raw_row_batch_ordinal",
+        ),
+        CheckConstraint("status IN ('clean', 'quarantined', 'rejected')", name="ck_quality_decision_status"),
+        Index("ix_quality_decision_batch_key", "batch_key"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    batch_key: Mapped[str] = mapped_column(ForeignKey("raw_batch.key"), nullable=False)
+    source_key: Mapped[str] = mapped_column(ForeignKey("source_registry.key"), nullable=False)
+    row_id: Mapped[int] = mapped_column(ForeignKey("raw_row.id"), nullable=False)
+    row_ordinal: Mapped[int] = mapped_column(Integer)
+    rule_version: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(32))
+    failed_rules: Mapped[list] = mapped_column(JSON, default=list)
+    decided_by: Mapped[str] = mapped_column(String(128))
+    decided_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 # ---------------------------------------------------------------- instances

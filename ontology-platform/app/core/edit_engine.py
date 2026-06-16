@@ -20,6 +20,7 @@ from app.models import (
     ObjectModel,
     OutboxModel,
     RawBatchModel,
+    RawQualityDecisionModel,
     RawRowModel,
     SourceRegistryModel,
 )
@@ -29,6 +30,10 @@ def audit_payload(edit: Edit) -> dict:
     if edit.op == "land_raw_batch":
         payload = edit.model_dump(exclude_none=True, exclude={"rows"})
         payload["row_count"] = len(edit.rows)
+        return payload
+    if edit.op == "record_quality_decisions":
+        payload = edit.model_dump(exclude_none=True, exclude={"quality_decisions"})
+        payload["decision_count"] = len(edit.quality_decisions)
         return payload
     return edit.model_dump(exclude_none=True)
 
@@ -53,6 +58,16 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
             changes.append({"op": "register_source", "key": e.source_key, "kind": e.source_kind})
         elif e.op == "land_raw_batch":
             changes.append({"op": "land_raw_batch", "key": e.batch_key, "source": e.source_key, "rows": len(e.rows)})
+        elif e.op == "record_quality_decisions":
+            changes.append(
+                {
+                    "op": "record_quality_decisions",
+                    "key": e.batch_key,
+                    "source": e.source_key,
+                    "rule_version": e.rule_version,
+                    "decisions": len(e.quality_decisions),
+                }
+            )
     return {"changes": changes, "count": len(changes)}
 
 
@@ -160,6 +175,55 @@ def apply(
                             data=row,
                             provenance={"batch_key": e.batch_key, "source_key": e.source_key, "ordinal": ordinal},
                             status=e.status or "landed",
+                        )
+                    )
+            elif e.op == "record_quality_decisions":
+                if e.source_key is None or e.batch_key is None or e.rule_version is None:
+                    raise ValueError("record_quality_decisions edit is missing source, batch, or rule version")
+                batch = db.get(RawBatchModel, e.batch_key)
+                if batch is None:
+                    raise ValueError(f"raw batch not found: {e.batch_key}")
+                if batch.source_key != e.source_key:
+                    raise ValueError(f"raw batch source mismatch: {e.batch_key}")
+                existing = db.execute(
+                    select(RawQualityDecisionModel.id)
+                    .where(
+                        RawQualityDecisionModel.batch_key == e.batch_key,
+                        RawQualityDecisionModel.rule_version == e.rule_version,
+                    )
+                    .limit(1)
+                ).first()
+                if existing is not None:
+                    raise ValueError(f"quality decisions already exist for {e.batch_key} at {e.rule_version}")
+                for decision in e.quality_decisions:
+                    row_id = decision.get("row_id")
+                    row_ordinal = decision.get("row_ordinal")
+                    status = decision.get("status")
+                    failed_rules = decision.get("failed_rules")
+                    if not isinstance(row_id, int) or not isinstance(row_ordinal, int):
+                        raise ValueError("quality decision is missing row identity")
+                    if status not in {"clean", "quarantined", "rejected"}:
+                        raise ValueError("quality decision status is invalid")
+                    if not isinstance(failed_rules, list):
+                        raise ValueError("quality decision failed_rules must be a list")
+                    raw_row = db.get(RawRowModel, row_id)
+                    if (
+                        raw_row is None
+                        or raw_row.batch_key != e.batch_key
+                        or raw_row.source_key != e.source_key
+                        or raw_row.ordinal != row_ordinal
+                    ):
+                        raise ValueError("quality decision row identity does not match the target batch")
+                    db.add(
+                        RawQualityDecisionModel(
+                            batch_key=e.batch_key,
+                            source_key=e.source_key,
+                            row_id=row_id,
+                            row_ordinal=row_ordinal,
+                            rule_version=e.rule_version,
+                            status=status,
+                            failed_rules=failed_rules,
+                            decided_by=actor,
                         )
                     )
 

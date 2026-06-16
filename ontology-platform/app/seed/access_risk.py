@@ -99,6 +99,19 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
             "platform_action": True,
         },
     ),
+    (
+        "mapping.evaluate_quality",
+        "Evaluate Raw Quality Rules",
+        "Asset",
+        {
+            "input": {
+                "batch_key": "string",
+                "rule_version": "string",
+                "rules": "json[]",
+            },
+            "platform_action": True,
+        },
+    ),
 ]
 
 

@@ -40,6 +40,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "source_registry",
         "raw_batch",
         "raw_row",
+        "raw_quality_decision",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
@@ -103,6 +104,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE raw_row" in rendered
     assert "REVOKE UPDATE, DELETE ON raw_batch, raw_row FROM PUBLIC" in rendered
     assert "CREATE TRIGGER raw_batch_no_update_delete" in rendered
+    assert "CREATE TABLE raw_quality_decision" in rendered
+    assert "REVOKE UPDATE, DELETE ON raw_quality_decision FROM PUBLIC" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

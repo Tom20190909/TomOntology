@@ -11,7 +11,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-EditOp = Literal["create", "modify", "link", "unlink", "delete", "register_source", "land_raw_batch"]
+EditOp = Literal[
+    "create",
+    "modify",
+    "link",
+    "unlink",
+    "delete",
+    "register_source",
+    "land_raw_batch",
+    "record_quality_decisions",
+]
 
 
 class Edit(BaseModel):
@@ -42,6 +51,9 @@ class Edit(BaseModel):
     source_version: int | None = None
     rows: list[dict[str, Any]] = []
     status: str | None = None
+    # raw quality
+    rule_version: str | None = None
+    quality_decisions: list[dict[str, Any]] = []
 
 
 # ---- convenience constructors ------------------------------------------------
@@ -101,4 +113,19 @@ def land_raw_batch(
         rows=rows,
         provenance=provenance,
         status=status,
+    )
+
+
+def record_quality_decisions(
+    source_key: str,
+    batch_key: str,
+    rule_version: str,
+    decisions: list[dict[str, Any]],
+) -> Edit:
+    return Edit(
+        op="record_quality_decisions",
+        source_key=source_key,
+        batch_key=batch_key,
+        rule_version=rule_version,
+        quality_decisions=decisions,
     )

@@ -8,13 +8,15 @@ Edits — it never mutates the DB directly. The Edit Engine applies the result.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import edits as E
 from app.core.edits import Edit
-from app.models import LinkModel, ObjectModel, SourceRegistryModel
+from app.ingest.quality import evaluate_quality_rules
+from app.models import LinkModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel, SourceRegistryModel
 from app.schemas import Actor, RawBatchCreate, SourceCreate
 
 
@@ -89,10 +91,84 @@ def _land_raw_batch(db: Session, actor: Actor, inp: dict) -> list[Edit]:
     ]
 
 
+def _canonical_failed_rules(failed_rules: object) -> list[dict[str, Any]]:
+    if not isinstance(failed_rules, list):
+        return []
+    rules = [rule for rule in failed_rules if isinstance(rule, dict)]
+    return sorted(rules, key=lambda rule: (str(rule.get("field")), str(rule.get("rule")), str(rule.get("on_fail"))))
+
+
+def _canonical_quality_decision(decision: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "row_id": decision.get("row_id"),
+        "row_ordinal": decision.get("row_ordinal"),
+        "status": decision.get("status"),
+        "failed_rules": _canonical_failed_rules(decision.get("failed_rules")),
+    }
+
+
+def _persisted_quality_decision(decision: RawQualityDecisionModel) -> dict[str, Any]:
+    return {
+        "row_id": decision.row_id,
+        "row_ordinal": decision.row_ordinal,
+        "status": decision.status,
+        "failed_rules": decision.failed_rules,
+    }
+
+
+def _evaluate_quality(db: Session, actor: Actor, inp: dict) -> list[Edit]:
+    batch_key = inp.get("batch_key")
+    rule_version = inp.get("rule_version")
+    rules = inp.get("rules")
+    if not isinstance(batch_key, str):
+        raise ValueError("batch_key is required")
+    if not isinstance(rule_version, str) or not rule_version:
+        raise ValueError("rule_version is required")
+    if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+        raise ValueError("rules must be a list of objects")
+
+    batch = db.get(RawBatchModel, batch_key)
+    if batch is None:
+        raise ValueError(f"raw batch not found: {batch_key}")
+    rows = (
+        db.execute(select(RawRowModel).where(RawRowModel.batch_key == batch_key).order_by(RawRowModel.ordinal))
+        .scalars()
+        .all()
+    )
+    decisions = evaluate_quality_rules(rows, rules)
+    existing = (
+        db.execute(
+            select(RawQualityDecisionModel)
+            .where(
+                RawQualityDecisionModel.batch_key == batch_key,
+                RawQualityDecisionModel.rule_version == rule_version,
+            )
+            .order_by(RawQualityDecisionModel.row_ordinal)
+        )
+        .scalars()
+        .all()
+    )
+    if existing:
+        persisted = [_canonical_quality_decision(_persisted_quality_decision(decision)) for decision in existing]
+        proposed = [_canonical_quality_decision(decision) for decision in decisions]
+        if persisted != proposed:
+            raise ValueError(f"quality decisions already exist for {batch_key} at {rule_version}")
+        return []
+    return [
+        E.record_quality_decisions(
+            source_key=batch.source_key,
+            batch_key=batch.key,
+            rule_version=rule_version,
+            decisions=decisions,
+        )
+    ]
+
+
 ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "asset.revoke_access": _revoke_access,
     "risk.mark_false_positive": _mark_false_positive,
     "access.request_review": _request_review,
     "source.register": _register_source,
     "source.land_raw_batch": _land_raw_batch,
+    "mapping.evaluate_quality": _evaluate_quality,
 }
