@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from app.core import action_runtime, objectset, policy
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.db import get_db
 from app.ingest.csv_connector import pull_csv_source
+from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
     AuditLogModel,
@@ -70,6 +71,12 @@ SOURCE_LAND_RAW_BATCH_ACTION = "source.land_raw_batch"
 SourceKind = Literal["csv", "jdbc", "rest"]
 
 
+class PullResult(Protocol):
+    batch_key: str
+    rows: list[dict[str, Any]]
+    provenance: dict[str, Any]
+
+
 def _is_admin(actor: Actor) -> bool:
     return "admin" in actor.roles
 
@@ -109,6 +116,8 @@ def list_sources(db: DbSession, actor: CurrentActor) -> list[SourceOut]:
 
 @router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
 def create_source(req: SourceCreate, db: DbSession, actor: CurrentActor) -> SourceOut:
+    if not _is_admin(actor):
+        raise HTTPException(403, "source registry requires admin role")
     if db.get(SourceRegistryModel, req.key):
         raise HTTPException(409, "source already registered")
 
@@ -172,11 +181,15 @@ def pull_source(source_key: str, db: DbSession, actor: CurrentActor, response: R
     source = db.get(SourceRegistryModel, source_key)
     if source is None:
         raise HTTPException(404, "source not found")
-    if source.kind != "csv":
-        raise HTTPException(409, "only csv sources can be pulled in this phase")
 
     try:
-        pulled = pull_csv_source(source.key, source.config)
+        pulled: PullResult
+        if source.kind == "csv":
+            pulled = pull_csv_source(source.key, source.config)
+        elif source.kind == "rest":
+            pulled = pull_rest_source(source.key, source.config)
+        else:
+            raise HTTPException(409, "only csv and rest sources can be pulled in this phase")
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except FileNotFoundError as exc:

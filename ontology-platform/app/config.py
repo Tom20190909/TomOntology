@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     opensearch_url: str = ""
     redis_url: str = ""
     csv_landing_root: str = ""
+    rest_allowed_hosts: str = ""
 
 
 settings = Settings()

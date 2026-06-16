@@ -93,22 +93,22 @@ def test_csv_pull_requires_admin_csv_kind_and_existing_file(tmp_path: Path, monk
     assert client.post(f"/sources/{csv_source}/pull", headers=ALICE).status_code == 403
     assert client.post("/sources/missing.csv.for.alice/pull", headers=ALICE).status_code == 403
 
-    rest_source = "asset.rest.inventory"
+    jdbc_source = "asset.jdbc.inventory"
     assert (
         client.post(
             "/sources",
             json={
-                "key": rest_source,
-                "kind": "rest",
-                "display_name": "Asset REST",
-                "config": {"endpoint": "https://inventory.example.test/assets"},
+                "key": jdbc_source,
+                "kind": "jdbc",
+                "display_name": "Asset JDBC",
+                "config": {"dsn": "jdbc:postgresql://inventory.example.test/assets"},
             },
             headers=BOB,
         ).status_code
         == 201
     )
-    assert client.post(f"/sources/{rest_source}/pull", headers=ALICE).status_code == 403
-    assert client.post(f"/sources/{rest_source}/pull", headers=BOB).status_code == 409
+    assert client.post(f"/sources/{jdbc_source}/pull", headers=ALICE).status_code == 403
+    assert client.post(f"/sources/{jdbc_source}/pull", headers=BOB).status_code == 409
 
     missing_source = "asset.csv.missing"
     assert (

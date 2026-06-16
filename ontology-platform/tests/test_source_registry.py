@@ -97,6 +97,14 @@ def test_non_admin_cannot_register_or_list_sources() -> None:
     assert client.post("/sources", json=payload, headers=ALICE).status_code == 403
     assert client.get("/sources", headers=ALICE).status_code == 403
 
+    existing_payload = {
+        "key": "hr.employee",
+        "kind": "csv",
+        "display_name": "Existing Probe",
+        "config": {"path": "employees.csv"},
+    }
+    assert client.post("/sources", json=existing_payload, headers=ALICE).status_code == 403
+
 
 def test_source_registry_api_delegates_to_action_runtime(monkeypatch) -> None:
     calls = []
