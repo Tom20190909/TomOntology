@@ -16,6 +16,7 @@ from app.core.edits import Edit
 from app.core.tracing import tracer
 from app.models import (
     EditLogModel,
+    EntityResolutionCandidateModel,
     LinkModel,
     ObjectModel,
     OutboxModel,
@@ -34,6 +35,10 @@ def audit_payload(edit: Edit) -> dict:
     if edit.op == "record_quality_decisions":
         payload = edit.model_dump(exclude_none=True, exclude={"quality_decisions"})
         payload["decision_count"] = len(edit.quality_decisions)
+        return payload
+    if edit.op == "record_er_candidates":
+        payload = edit.model_dump(exclude_none=True, exclude={"er_candidates"})
+        payload["candidate_count"] = len(edit.er_candidates)
         return payload
     return edit.model_dump(exclude_none=True)
 
@@ -68,6 +73,8 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
                     "decisions": len(e.quality_decisions),
                 }
             )
+        elif e.op == "record_er_candidates":
+            changes.append({"op": "record_er_candidates", "candidates": len(e.er_candidates)})
     return {"changes": changes, "count": len(changes)}
 
 
@@ -106,6 +113,7 @@ def apply(
 
         applied: list[dict] = []
         for index, e in enumerate(edits):
+            payload_override: dict | None = None
             if e.op == "create":
                 db.add(
                     ObjectModel(
@@ -226,8 +234,64 @@ def apply(
                             decided_by=actor,
                         )
                     )
+            elif e.op == "record_er_candidates":
+                db.flush()
+                inserted_count = 0
+                for candidate in e.er_candidates:
+                    object_type = candidate.get("object_type")
+                    left_rid = candidate.get("left_rid")
+                    right_rid = candidate.get("right_rid")
+                    match_kind = candidate.get("match_kind")
+                    confidence = candidate.get("confidence")
+                    reason = candidate.get("reason")
+                    match_version = candidate.get("match_version")
+                    if not all(isinstance(value, str) and value for value in (object_type, left_rid, right_rid)):
+                        raise ValueError("entity resolution candidate is missing object identity")
+                    if match_kind != "weak":
+                        raise ValueError("entity resolution candidate match_kind is invalid")
+                    if not isinstance(confidence, int | float) or confidence <= 0 or confidence >= 1:
+                        raise ValueError("entity resolution candidate confidence must be between 0 and 1")
+                    if not isinstance(reason, dict):
+                        raise ValueError("entity resolution candidate reason must be an object")
+                    if not isinstance(match_version, str) or not match_version:
+                        raise ValueError("entity resolution candidate match_version is required")
+                    left = db.get(ObjectModel, left_rid)
+                    right = db.get(ObjectModel, right_rid)
+                    if left is None or right is None or left.deleted or right.deleted:
+                        raise ValueError("entity resolution candidate objects must exist")
+                    if left.type != object_type or right.type != object_type or left.rid == right.rid:
+                        raise ValueError("entity resolution candidate object types do not match")
+                    existing = db.execute(
+                        select(EntityResolutionCandidateModel.id)
+                        .where(
+                            EntityResolutionCandidateModel.left_rid == left_rid,
+                            EntityResolutionCandidateModel.right_rid == right_rid,
+                            EntityResolutionCandidateModel.match_version == match_version,
+                        )
+                        .limit(1)
+                    ).first()
+                    if existing is not None:
+                        continue
+                    db.add(
+                        EntityResolutionCandidateModel(
+                            object_type=object_type,
+                            left_rid=left_rid,
+                            right_rid=right_rid,
+                            match_kind=match_kind,
+                            status="pending",
+                            confidence=float(confidence),
+                            reason=reason,
+                            match_version=match_version,
+                            created_by=actor,
+                        )
+                    )
+                    inserted_count += 1
+                if inserted_count == 0:
+                    continue
+                payload_override = audit_payload(e)
+                payload_override["candidate_count"] = inserted_count
 
-            payload = audit_payload(e)
+            payload = payload_override or audit_payload(e)
             db.add(
                 EditLogModel(
                     op=e.op,

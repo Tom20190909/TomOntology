@@ -52,6 +52,8 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
     mapping_hash = _mapping_hash(mapping)
 
     edits: list[Edit] = []
+    er_candidates: list[dict[str, Any]] = []
+    pending_creates: list[dict[str, Any]] = []
     for row in rows:
         decision = decision_by_ordinal.get(row.ordinal)
         if decision is None:
@@ -96,6 +98,18 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
                 rid=rid,
             )
         )
+        target_type = str(mapping["target_type"])
+        er_candidates.extend(_weak_email_candidates(db, target_type, primary_key, properties, rid, pending_creates))
+        pending_creates.append(
+            {
+                "rid": rid,
+                "target_type": target_type,
+                "primary_key": primary_key,
+                "properties": properties,
+            }
+        )
+    if er_candidates:
+        edits.append(E.record_er_candidates(er_candidates))
     return edits
 
 
@@ -176,6 +190,52 @@ def _find_object_by_primary_key(db: Session, target_type: str, primary_key: dict
 
 def _properties_match(obj: ObjectModel, properties: dict[str, Any]) -> bool:
     return all(obj.properties.get(key) == value for key, value in properties.items())
+
+
+def _weak_email_candidates(
+    db: Session,
+    target_type: str,
+    primary_key: dict[str, Any],
+    properties: dict[str, Any],
+    right_rid: str,
+    pending_creates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if target_type != "Person":
+        return []
+    email = properties.get("email")
+    if not isinstance(email, str) or not email:
+        return []
+    normalized = email.strip().lower()
+    rows = db.execute(select(ObjectModel).where(ObjectModel.type == target_type, ObjectModel.deleted.is_(False)))
+    candidates: list[dict[str, Any]] = []
+    for obj in rows.scalars():
+        if obj.primary_key == primary_key:
+            continue
+        existing_email = obj.properties.get("email")
+        if isinstance(existing_email, str) and existing_email.strip().lower() == normalized:
+            candidates.append(_weak_email_candidate(target_type, obj.rid, right_rid))
+    for pending in pending_creates:
+        if pending.get("target_type") != target_type or pending.get("primary_key") == primary_key:
+            continue
+        pending_properties = pending.get("properties")
+        if not isinstance(pending_properties, dict):
+            continue
+        pending_email = pending_properties.get("email")
+        if isinstance(pending_email, str) and pending_email.strip().lower() == normalized:
+            candidates.append(_weak_email_candidate(target_type, str(pending["rid"]), right_rid))
+    return candidates
+
+
+def _weak_email_candidate(target_type: str, left_rid: str, right_rid: str) -> dict[str, Any]:
+    return {
+        "object_type": target_type,
+        "left_rid": left_rid,
+        "right_rid": right_rid,
+        "match_kind": "weak",
+        "confidence": 0.65,
+        "reason": {"field": "email", "strategy": "same_normalized_email"},
+        "match_version": "weak-email-v1",
+    }
 
 
 def _deterministic_rid(target_type: str, primary_key: dict[str, Any]) -> str:

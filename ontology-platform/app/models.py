@@ -20,6 +20,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -186,6 +187,32 @@ class RawQualityDecisionModel(Base):
     failed_rules: Mapped[list] = mapped_column(JSON, default=list)
     decided_by: Mapped[str] = mapped_column(String(128))
     decided_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class EntityResolutionCandidateModel(Base):
+    __tablename__ = "entity_resolution_candidate"
+    __table_args__ = (
+        UniqueConstraint("left_rid", "right_rid", "match_version", name="uq_er_candidate_pair_version"),
+        CheckConstraint("left_rid <> right_rid", name="ck_er_candidate_distinct_rids"),
+        CheckConstraint("confidence > 0 AND confidence < 1", name="ck_er_candidate_confidence_range"),
+        CheckConstraint("match_kind IN ('weak')", name="ck_er_candidate_match_kind"),
+        CheckConstraint("status IN ('pending')", name="ck_er_candidate_status"),
+        Index("ix_er_candidate_status_created_at", "status", "created_at"),
+        Index("ix_er_candidate_left_rid", "left_rid"),
+        Index("ix_er_candidate_right_rid", "right_rid"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    object_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), nullable=False)
+    left_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
+    right_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
+    match_kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    confidence: Mapped[float] = mapped_column(Float)
+    reason: Mapped[dict] = mapped_column(JSON, default=dict)
+    match_version: Mapped[str] = mapped_column(String(128))
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 # ---------------------------------------------------------------- instances

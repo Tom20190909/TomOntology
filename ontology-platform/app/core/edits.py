@@ -20,6 +20,7 @@ EditOp = Literal[
     "register_source",
     "land_raw_batch",
     "record_quality_decisions",
+    "record_er_candidates",
 ]
 
 
@@ -54,6 +55,8 @@ class Edit(BaseModel):
     # raw quality
     rule_version: str | None = None
     quality_decisions: list[dict[str, Any]] = []
+    # entity resolution
+    er_candidates: list[dict[str, Any]] = []
 
 
 # ---- convenience constructors ------------------------------------------------
@@ -137,3 +140,7 @@ def record_quality_decisions(
         rule_version=rule_version,
         quality_decisions=decisions,
     )
+
+
+def record_er_candidates(candidates: list[dict[str, Any]]) -> Edit:
+    return Edit(op="record_er_candidates", er_candidates=candidates)
