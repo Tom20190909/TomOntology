@@ -101,14 +101,20 @@ def test_csv_pull_requires_admin_csv_kind_and_existing_file(tmp_path: Path, monk
                 "key": jdbc_source,
                 "kind": "jdbc",
                 "display_name": "Asset JDBC",
-                "config": {"dsn": "jdbc:postgresql://inventory.example.test/assets"},
+                "config": {
+                    "driver": "postgresql",
+                    "dsn": "jdbc:postgresql://inventory.example.test/assets",
+                    "query": "select asset_id, name from assets",
+                    "auth_ref": "vault://jdbc/assets",
+                    "row_identity": "asset_id",
+                },
             },
             headers=BOB,
         ).status_code
         == 201
     )
     assert client.post(f"/sources/{jdbc_source}/pull", headers=ALICE).status_code == 403
-    assert client.post(f"/sources/{jdbc_source}/pull", headers=BOB).status_code == 409
+    assert client.post(f"/sources/{jdbc_source}/pull", headers=BOB).status_code == 501
 
     missing_source = "asset.csv.missing"
     assert (

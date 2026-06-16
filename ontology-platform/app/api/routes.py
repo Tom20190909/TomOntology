@@ -11,6 +11,7 @@ from app.core import action_runtime, objectset, policy
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.db import get_db
 from app.ingest.csv_connector import pull_csv_source
+from app.ingest.jdbc_connector import pull_jdbc_source
 from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
@@ -188,8 +189,13 @@ def pull_source(source_key: str, db: DbSession, actor: CurrentActor, response: R
             pulled = pull_csv_source(source.key, source.config)
         elif source.kind == "rest":
             pulled = pull_rest_source(source.key, source.config)
+        elif source.kind == "jdbc":
+            pull_jdbc_source(source.key, source.config)
+            raise HTTPException(501, "jdbc connector runtime is not installed")
         else:
             raise HTTPException(409, "only csv and rest sources can be pulled in this phase")
+    except NotImplementedError as exc:
+        raise HTTPException(501, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except FileNotFoundError as exc:

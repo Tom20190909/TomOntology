@@ -7,7 +7,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _SENSITIVE_KEY_MARKERS = (
     "auth",
@@ -109,6 +109,14 @@ class SourceCreate(BaseModel):
         if _has_inline_secret(value):
             raise ValueError("source config must reference secrets by *_ref fields; inline secrets are not allowed")
         return value
+
+    @model_validator(mode="after")
+    def validate_source_contract(self) -> SourceCreate:
+        if self.kind == "jdbc":
+            from app.ingest.jdbc_connector import build_jdbc_pull_contract
+
+            self.config = build_jdbc_pull_contract(self.config).model_dump()
+        return self
 
 
 class SourceOut(BaseModel):
