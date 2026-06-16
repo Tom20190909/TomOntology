@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     app_env: str = "local"
     opensearch_url: str = ""
     redis_url: str = ""
+    csv_landing_root: str = ""
 
 
 settings = Settings()

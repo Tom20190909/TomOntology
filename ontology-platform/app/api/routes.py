@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -10,6 +10,7 @@ from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.db import get_db
+from app.ingest.csv_connector import pull_csv_source
 from app.models import (
     ActionTypeModel,
     AuditLogModel,
@@ -161,6 +162,62 @@ def land_raw_batch(source_key: str, req: RawBatchCreate, db: DbSession, actor: C
     batch = db.get(RawBatchModel, req.batch_key)
     if batch is None:
         raise HTTPException(500, "raw landing applied but batch was not found")
+    return _raw_batch_out(batch)
+
+
+@router.post("/sources/{source_key}/pull", response_model=RawBatchOut, status_code=status.HTTP_201_CREATED)
+def pull_source(source_key: str, db: DbSession, actor: CurrentActor, response: Response) -> RawBatchOut:
+    if not _is_admin(actor):
+        raise HTTPException(403, "source pull requires admin role")
+    source = db.get(SourceRegistryModel, source_key)
+    if source is None:
+        raise HTTPException(404, "source not found")
+    if source.kind != "csv":
+        raise HTTPException(409, "only csv sources can be pulled in this phase")
+
+    try:
+        pulled = pull_csv_source(source.key, source.config)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, f"csv source file not found: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    existing = db.get(RawBatchModel, pulled.batch_key)
+    if existing is not None:
+        response.status_code = status.HTTP_200_OK
+        return _raw_batch_out(existing)
+
+    action = db.get(ActionTypeModel, SOURCE_LAND_RAW_BATCH_ACTION)
+    if action is None:
+        raise HTTPException(500, "source.land_raw_batch action type is not installed")
+
+    result = action_runtime.invoke(
+        db,
+        action,
+        actor,
+        ActionInvoke(
+            input={
+                "source_key": source.key,
+                "batch_key": pulled.batch_key,
+                "rows": pulled.rows,
+                "provenance": pulled.provenance,
+                "status": "landed",
+            },
+            purpose=None,
+            dry_run=False,
+            approve=False,
+        ),
+    )
+    if result.status == "denied":
+        raise HTTPException(403, result.reason or "source pull denied")
+    if result.status != "applied":
+        raise HTTPException(409, result.reason or "source pull was not applied")
+
+    batch = db.get(RawBatchModel, pulled.batch_key)
+    if batch is None:
+        raise HTTPException(500, "source pull applied but batch was not found")
     return _raw_batch_out(batch)
 
 
