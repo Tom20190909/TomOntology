@@ -1,4 +1,4 @@
-.PHONY: check
+.PHONY: check alembic-dry-run
 
 VENV ?= .venv
 CHECK_VENV ?= .venv-check
@@ -14,3 +14,6 @@ check:
 	ruff format --check .
 	mypy app
 	pytest -q
+
+alembic-dry-run:
+	alembic -x database_url=postgresql+psycopg://ontology:ontology@localhost:5432/ontology upgrade head --sql

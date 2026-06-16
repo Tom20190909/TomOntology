@@ -1,0 +1,25 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_github_actions_runs_check_and_alembic_dry_run() -> None:
+    workflow = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    assert workflow.exists()
+
+    text = workflow.read_text(encoding="utf-8")
+    assert "make check" in text
+    assert "make alembic-dry-run" in text
+    assert "python-version: '3.12'" in text
+
+
+def test_makefile_exposes_alembic_dry_run() -> None:
+    makefile = REPO_ROOT / "ontology-platform" / "Makefile"
+    text = makefile.read_text(encoding="utf-8")
+
+    assert "alembic-dry-run:" in text
+    assert "postgresql+psycopg://" in text
+    assert "-x database_url=" in text
+    assert "upgrade head --sql" in text

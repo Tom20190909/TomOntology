@@ -19,7 +19,7 @@
 | S4 Immutable audit hardening | done | Migration revokes UPDATE/DELETE on audit and/or adds hash chain; tests prove mutation is blocked or detected | Done: audit rows carry a hash chain, existing rows are backfilled by migration, PostgreSQL writes take an advisory lock, and a PostgreSQL trigger blocks UPDATE/DELETE after backfill. Tail truncation still relies on DB DELETE prevention until an external anchor exists |
 | S5 Outbox | done | Action apply writes outbox events for CQRS; tests verify event payload and transaction behavior | Done: successful Edit apply writes `ontology.edits.applied` outbox events in the same transaction, and idempotent replays do not emit duplicate events |
 | S6 OpenTelemetry spans | done | `objectset.evaluate`, `policy.decide`, `action.invoke`, and `edit.apply` emit spans | Done: key runtime paths emit OpenTelemetry spans and a trace smoke test verifies span names |
-| S7 CI | todo | GitHub Actions runs `make check` and Alembic migration dry-run on PR | Add workflow and dry-run command |
+| S7 CI | done | GitHub Actions runs `make check` and Alembic migration dry-run on PR | Done: GitHub Actions installs Python 3.12 dependencies, runs `make check`, and renders PostgreSQL Alembic SQL via `make alembic-dry-run` |
 
 ## Working Rules
 
