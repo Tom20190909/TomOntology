@@ -11,6 +11,7 @@ with SessionLocal() as _db:
 client = TestClient(app)
 ALICE = {"X-Actor-Id": "alice"}
 BOB = {"X-Actor-Id": "bob"}
+DAVE = {"X-Actor-Id": "dave"}
 
 
 def test_health():
@@ -43,6 +44,57 @@ def test_property_redaction_high_water():
     assert "riskScore" not in r_alice["properties"]
     assert "salaryBand" not in r_alice["properties"]
     assert "riskScore" in r_bob["properties"]
+
+
+def test_objectset_policy_predicate_filters_unauthorized_objects():
+    body = {"base_type": "Asset", "pipeline": []}
+
+    alice = client.post("/objectsets/query", json=body, headers=ALICE).json()
+    bob = client.post("/objectsets/query", json=body, headers=BOB).json()
+    dave = client.post("/objectsets/query", json=body, headers=DAVE).json()
+
+    alice_names = {o["properties"]["name"] for o in alice["objects"]}
+    bob_names = {o["properties"]["name"] for o in bob["objects"]}
+    dave_names = {o["properties"]["name"] for o in dave["objects"]}
+
+    assert "Internal Wiki" in alice_names
+    assert "CRM Prod" not in alice_names
+    assert "Secret Vault" not in alice_names
+    assert {"CRM Prod", "Secret Vault"} <= bob_names
+    assert "CRM Prod" in dave_names
+    assert "Secret Vault" not in dave_names
+
+
+def test_object_links_do_not_leak_hidden_targets():
+    alice = client.get("/objects/ri.person.zhangwei", headers=ALICE).json()
+    bob = client.get("/objects/ri.person.zhangwei", headers=BOB).json()
+
+    assert "ri.asset.crm" not in alice["links"].get("accessedAsset", [])
+    assert "ri.asset.vault" not in alice["links"].get("accessedAsset", [])
+    assert {"ri.asset.crm", "ri.asset.vault"} <= set(bob["links"]["accessedAsset"])
+
+
+def test_objectset_filters_do_not_use_hidden_properties():
+    body = {
+        "base_type": "Person",
+        "pipeline": [{"op": "filter", "args": {"property": "salaryBand", "operator": "eq", "value": "B4"}}],
+    }
+
+    alice = client.post("/objectsets/query", json=body, headers=ALICE).json()
+    bob = client.post("/objectsets/query", json=body, headers=BOB).json()
+
+    assert alice["objects"] == []
+    assert {o["rid"] for o in bob["objects"]} == {"ri.person.zhangwei"}
+
+
+def test_objectset_search_does_not_use_hidden_properties():
+    body = {"base_type": "Person", "pipeline": [{"op": "search", "args": {"query": "B4"}}]}
+
+    alice = client.post("/objectsets/query", json=body, headers=ALICE).json()
+    bob = client.post("/objectsets/query", json=body, headers=BOB).json()
+
+    assert alice["objects"] == []
+    assert {o["rid"] for o in bob["objects"]} == {"ri.person.zhangwei"}
 
 
 def test_action_permission_denied():

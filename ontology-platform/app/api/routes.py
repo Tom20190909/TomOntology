@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
-from app.core.objectset import _links_of, _materialize, _property_classifications
+from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.db import get_db
 from app.models import ActionTypeModel, AuditLogModel, EditLogModel, ObjectModel, ObjectTypeModel
 from app.schemas import ActionInvoke, ActionResult, Actor, ObjectOut, ObjectSetQuery, ObjectSetResult
@@ -53,6 +53,7 @@ def query_objectset(q: ObjectSetQuery, db: DbSession, actor: CurrentActor) -> Ob
 # ----------------------------------------------------------------- single object
 @router.get("/objects/{rid}", response_model=ObjectOut)
 def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
+    policy.install_database_policy_context(db, actor)
     obj = db.get(ObjectModel, rid)
     if not obj or obj.deleted:
         raise HTTPException(404, "object not found")
@@ -72,7 +73,7 @@ def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
         type=obj.type,
         primary_key=obj.primary_key,
         properties=props,
-        links=_links_of(db, obj.rid),
+        links=_visible_links_of(db, obj.rid, actor),
         security=mat["security"],
         provenance=obj.provenance,
     )

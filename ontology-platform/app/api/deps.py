@@ -12,6 +12,7 @@ USERS: dict[str, Actor] = {
     "alice": Actor(id="alice", roles=["security-analyst"], clearance="internal", compartments=[]),
     "bob": Actor(id="bob", roles=["security-admin", "admin"], clearance="secret", compartments=["project-x"]),
     "carol": Actor(id="carol", roles=["auditor"], clearance="internal", compartments=[]),
+    "dave": Actor(id="dave", roles=["admin"], clearance="secret", compartments=[]),
 }
 
 

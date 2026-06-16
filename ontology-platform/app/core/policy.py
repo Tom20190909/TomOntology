@@ -13,6 +13,13 @@ evaluation (predicate pushdown happens at the call sites) and Action invocation.
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import and_, bindparam, func, text
+from sqlalchemy.orm import Session
+
 from app.schemas import Actor
 
 CLASSIFICATION_RANK = {"public": 0, "internal": 1, "confidential": 2, "secret": 3}
@@ -31,6 +38,47 @@ ROLE_ACTION_GRANTS: dict[str, set[str]] = {
     "security-analyst": {"risk.mark_false_positive", "access.request_review"},
     "security-admin": {"asset.revoke_access", "risk.mark_false_positive", "access.request_review"},
 }
+
+
+@dataclass(frozen=True)
+class ObjectVisibilityPredicate:
+    """Query-time visibility envelope for ObjectSet evaluation."""
+
+    allowed: bool
+    max_classification_rank: int
+    compartments: set[str]
+    object_types: set[str] | None = None
+
+    def to_sqlalchemy(self, dialect_name: str = "sqlite") -> Any | bool:
+        if not self.allowed:
+            return False
+
+        from app.models import ObjectModel
+
+        visible_levels = [level for level, rank in CLASSIFICATION_RANK.items() if rank <= self.max_classification_rank]
+        clauses: list[Any] = [
+            func.coalesce(ObjectModel.security["classification"].as_string(), "internal").in_(visible_levels)
+        ]
+        if self.object_types is not None:
+            clauses.append(ObjectModel.type.in_(self.object_types))
+        clauses.append(self._compartments_clause(dialect_name))
+        return and_(*clauses)
+
+    def _compartments_clause(self, dialect_name: str) -> Any:
+        actor_compartments = tuple(sorted(self.compartments)) or ("__no_compartment__",)
+        if dialect_name == "postgresql":
+            return text(
+                "COALESCE(obj.security->'compartments', '[]'::jsonb) <@ CAST(:actor_compartments AS jsonb)"
+            ).bindparams(actor_compartments=json.dumps(sorted(self.compartments)))
+        return text(
+            """
+            NOT EXISTS (
+              SELECT 1
+              FROM json_each(COALESCE(json_extract(obj.security, '$.compartments'), '[]'))
+              WHERE value NOT IN :actor_compartments
+            )
+            """
+        ).bindparams(bindparam("actor_compartments", actor_compartments, expanding=True))
 
 
 def _rank(level: str) -> int:
@@ -60,10 +108,58 @@ def _discretionary_object_ok(actor: Actor, object_type: str) -> bool:
     return False
 
 
+def _discretionary_object_types(actor: Actor) -> set[str] | None:
+    allowed: set[str] = set()
+    for role in actor.roles:
+        grants = ROLE_OBJECT_GRANTS.get(role, set())
+        if "*" in grants:
+            return None
+        allowed.update(grants)
+    return allowed
+
+
+def object_visibility_predicate(actor: Actor, object_type: str | None = None) -> ObjectVisibilityPredicate:
+    granted_types = _discretionary_object_types(actor)
+    object_types: set[str] | None
+    if granted_types is not None:
+        object_types = {object_type} if object_type is not None else granted_types
+        if object_type is not None and object_type not in granted_types:
+            return ObjectVisibilityPredicate(
+                allowed=False,
+                max_classification_rank=_rank(actor.clearance),
+                compartments=set(actor.compartments),
+                object_types=object_types,
+            )
+    else:
+        object_types = {object_type} if object_type is not None else None
+
+    return ObjectVisibilityPredicate(
+        allowed=True,
+        max_classification_rank=_rank(actor.clearance),
+        compartments=set(actor.compartments),
+        object_types=object_types,
+    )
+
+
 def can_see_object(actor: Actor, object_type: str, security: dict) -> bool:
     classification = security.get("classification", "internal")
     compartments = security.get("compartments", [])
     return _mandatory_ok(actor, classification, compartments) and _discretionary_object_ok(actor, object_type)
+
+
+def can_read_classification(actor: Actor, classification: str) -> bool:
+    return _rank(actor.clearance) >= _rank(classification)
+
+
+def install_database_policy_context(db: Session, actor: Actor) -> None:
+    """Inject actor markings for PostgreSQL RLS policies."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    db.execute(text("SET LOCAL app.clearance = :clearance"), {"clearance": str(_rank(actor.clearance))})
+    db.execute(
+        text("SET LOCAL app.compartments = :compartments"),
+        {"compartments": json.dumps(sorted(actor.compartments))},
+    )
 
 
 def redact_properties(actor: Actor, properties: dict, property_classifications: dict[str, str]) -> tuple[dict, int]:
@@ -75,7 +171,7 @@ def redact_properties(actor: Actor, properties: dict, property_classifications: 
     visible, redactions = {}, 0
     for name, value in properties.items():
         level = property_classifications.get(name, "internal")
-        if _rank(actor.clearance) >= _rank(level):
+        if can_read_classification(actor, level):
             visible[name] = value
         else:
             redactions += 1

@@ -33,6 +33,38 @@ def _links_of(db: Session, rid: str) -> dict[str, list[str]]:
     return out
 
 
+def _visible_objects_by_rid(db: Session, rids: list[str], actor: Actor) -> dict[str, ObjectModel]:
+    if not rids:
+        return {}
+    visibility_clause = _visibility_clause(db, actor)
+    if visibility_clause is False:
+        return {}
+
+    rows = (
+        db.execute(
+            select(ObjectModel).where(
+                ObjectModel.rid.in_(rids),
+                ObjectModel.deleted.is_(False),
+                visibility_clause,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {row.rid: row for row in rows}
+
+
+def _visible_links_of(db: Session, rid: str, actor: Actor) -> dict[str, list[str]]:
+    rows = db.execute(select(LinkModel.link_type, LinkModel.to_rid).where(LinkModel.from_rid == rid)).all()
+    target_rids = [to_rid for _, to_rid in rows]
+    visible_targets = _visible_objects_by_rid(db, target_rids, actor)
+    out: dict[str, list[str]] = {}
+    for link_type, to_rid in rows:
+        if to_rid in visible_targets:
+            out.setdefault(link_type, []).append(to_rid)
+    return out
+
+
 def _materialize(db: Session, obj: ObjectModel) -> dict:
     """Stored properties + computed derived properties (with high-water security)."""
     from app.ontology.functions import DERIVED  # lazy import to avoid cycles
@@ -63,21 +95,44 @@ def _materialize(db: Session, obj: ObjectModel) -> dict:
     }
 
 
-def _base(db: Session, object_type: str) -> list[dict]:
+def _visibility_clause(db: Session, actor: Actor, object_type: str | None = None):
+    predicate = policy.object_visibility_predicate(actor, object_type)
+    return predicate.to_sqlalchemy(db.get_bind().dialect.name)
+
+
+def _base(db: Session, object_type: str, actor: Actor) -> list[dict]:
+    visibility_clause = _visibility_clause(db, actor, object_type)
+    if visibility_clause is False:
+        return []
+
     rows = (
-        db.execute(select(ObjectModel).where(ObjectModel.type == object_type, ObjectModel.deleted.is_(False)))
+        db.execute(
+            select(ObjectModel).where(
+                ObjectModel.type == object_type,
+                ObjectModel.deleted.is_(False),
+                visibility_clause,
+            )
+        )
         .scalars()
         .all()
     )
     return [_materialize(db, o) for o in rows]
 
 
-def _apply_filter(items: list[dict], args: dict) -> list[dict]:
+def _item_property_classification(db: Session, item: dict, prop: str) -> str:
+    prop_classes = _property_classifications(db, item["type"])
+    prop_classes.update(item["security"].get("derived_classifications", {}))
+    return prop_classes.get(prop, "internal")
+
+
+def _apply_filter(db: Session, items: list[dict], args: dict, actor: Actor) -> list[dict]:
     prop, operator, value = args.get("property"), args.get("operator", "eq"), args.get("value")
     if not isinstance(prop, str):
         return []
     out = []
     for it in items:
+        if not policy.can_read_classification(actor, _item_property_classification(db, it, prop)):
+            continue
         actual = it["properties"].get(prop)
         if operator == "eq" and actual == value:
             out.append(it)
@@ -92,46 +147,58 @@ def _apply_filter(items: list[dict], args: dict) -> list[dict]:
     return out
 
 
-def _apply_search(items: list[dict], args: dict) -> list[dict]:
+def _apply_search(db: Session, items: list[dict], args: dict, actor: Actor) -> list[dict]:
     """Naive full-text fallback. Production routes this to the OpenSearch projection."""
     q = str(args.get("query", "")).lower()
     if not q:
         return items
-    return [it for it in items if q in str(it["properties"]).lower()]
+    matched = []
+    for it in items:
+        prop_classes = _property_classifications(db, it["type"])
+        prop_classes.update(it["security"].get("derived_classifications", {}))
+        visible_props, _ = policy.redact_properties(actor, it["properties"], prop_classes)
+        if q in str(visible_props).lower():
+            matched.append(it)
+    return matched
 
 
-def _apply_traverse(db: Session, items: list[dict], args: dict) -> list[dict]:
+def _apply_traverse(db: Session, items: list[dict], args: dict, actor: Actor) -> list[dict]:
     """searchAround / pivotTo: follow a link to a new set of objects (deduped)."""
     link_type = args.get("linkType")
     if not isinstance(link_type, str):
         return []
+    target_rids: list[str] = []
     seen: set[str] = set()
-    out: list[dict] = []
     for it in items:
         for to_rid in _links_of(db, it["rid"]).get(link_type, []):
             if to_rid in seen:
                 continue
             seen.add(to_rid)
-            target = db.get(ObjectModel, to_rid)
-            if target and not target.deleted:
-                out.append(_materialize(db, target))
-    return out
+            target_rids.append(to_rid)
+    if not target_rids:
+        return []
+
+    by_rid = {rid: _materialize(db, target) for rid, target in _visible_objects_by_rid(db, target_rids, actor).items()}
+    return [by_rid[rid] for rid in target_rids if rid in by_rid]
 
 
 def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Actor, limit: int) -> ObjectSetResult:
-    items = _base(db, base_type)
+    policy.install_database_policy_context(db, actor)
+    items = _base(db, base_type, actor)
     for step in pipeline:
         if step.op == "filter":
-            items = _apply_filter(items, step.args)
+            items = _apply_filter(db, items, step.args, actor)
         elif step.op == "search":
-            items = _apply_search(items, step.args)
+            items = _apply_search(db, items, step.args, actor)
         elif step.op in ("searchAround", "pivotTo"):
-            items = _apply_traverse(db, items, step.args)
+            items = _apply_traverse(db, items, step.args, actor)
 
     # ---- policy is part of evaluation, applied to the final set ----
     visible: list[ObjectOut] = []
     total_redactions = 0
-    for it in items[:limit]:
+    for it in items:
+        if len(visible) >= limit:
+            break
         sec = it["security"]
         eff = {
             "classification": sec.get("effective_classification", sec.get("classification", "internal")),
@@ -149,7 +216,7 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
                 type=it["type"],
                 primary_key=it["primary_key"],
                 properties=props,
-                links=_links_of(db, it["rid"]),
+                links=_visible_links_of(db, it["rid"], actor),
                 security=it["security"],
                 provenance=it["provenance"],
             )
