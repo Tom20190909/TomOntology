@@ -44,13 +44,21 @@
 - Phase 2 DoD status: closed for scaffold/integration-test level. Real production readiness still requires live HR/Asset/Audit source credentials and a non-env secret manager binding, which belongs to deployment configuration rather than core abstractions.
 - Next step: Phase 2.5 security hardening.
 
-## Current Milestone: Phase 2.5 - Security Hardening
+## Completed Milestone: Phase 2.5 - Security Hardening
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
 | P2.5.1 High-water propagation to projections and aggregates | done | Search/graph/vector projections and aggregate surfaces carry high-water classifications; aggregates cannot reveal unauthorized detail | Done: object search projections now carry per-property high-water classifications, including derived-property classifications; safe aggregate counts gate on object visibility and property readability; migration 0010 backfills existing projections |
-| P2.5.2 Predicate pushdown and decision cache | done | No fetch-then-filter; PostgreSQL RLS/OpenSearch token filter semantics are covered; pagination remains correct; cache hit metrics exist | Done: ObjectSet pagination relies on pushed-down visibility predicates, policy visibility decisions expose cache hit/miss/size metrics, and OpenSearch security token filters encode markings plus object-type grants |
-| P2.5.3 Policy test suite gate | todo | Each object/property has permit+forbid tests; merge gate fails without policy coverage | Start with a policy coverage matrix for MVP object/property visibility |
+| P2.5.2 Predicate pushdown and decision cache | done | No fetch-then-filter; PostgreSQL RLS/OpenSearch token filter semantics are covered; pagination remains correct; cache hit metrics exist | Done: ObjectSet pagination relies on pushed-down visibility predicates, ObjectSet no longer selects full property JSON for redaction, policy visibility decisions expose cache hit/miss/size metrics, and OpenSearch token filters are persisted on object search projections with fail-closed malformed marking handling |
+| P2.5.3 Policy test suite gate | done | Each object/property has permit+forbid tests; merge gate fails without policy coverage | Done: MVP Person/Asset/RiskFinding properties have executable permit+forbid API coverage; missing coverage fails `make check` |
+
+## Phase 2.5 DoD Review
+
+- High-water classifications now propagate to object search projections and safe aggregate surfaces; derived property classifications are carried without lowering sensitivity.
+- ObjectSet visibility and pagination rely on pushed-down object predicates; filter/search only use authorized property JSON paths, and a SQL guard test rejects full property JSON fetch for ObjectSet redaction.
+- PostgreSQL RLS context, OpenSearch token filter semantics, projection security token fields, malformed-marking fail-closed behavior, and policy decision cache metrics are covered by tests.
+- Policy coverage gate is in `make check` and exercises permit+forbid cases for every current MVP object/property.
+- Phase 2.5 DoD status: closed for scaffold/integration-test level. Next step: wait for confirmation before Phase 3.
 
 ## Working Rules
 
