@@ -39,9 +39,10 @@
 ## Phase 2 DoD Review
 
 - Story backlog is green and committed through S2.6.
-- Strict DoD gap: CSV and REST have executable mocked connector paths, but JDBC is currently a safe contract plus 501 runtime boundary; closing "3 real sources stable" requires choosing a JDBC runtime/driver and secret resolution approach.
-- Strict DoD gap: property provenance explains mapping/source/raw batch/raw row/quality/time for materialized objects, but persisted per-property mapping expression and confidence require a mapping registry/spec persistence increment.
-- Next step: choose whether to close these Phase 2 DoD gaps before entering Phase 2.5, or explicitly accept the current scaffold-level boundary and start Phase 2.5 security hardening.
+- JDBC runtime gap closed: PostgreSQL JDBC sources now execute read-only SELECT pulls through SQLAlchemy using `auth_ref` secret resolution, then land rows via `source.land_raw_batch` Action/Edit/Outbox without inline credentials.
+- Property provenance gap closed: mapping specs are append-only records keyed by mapping hash; property provenance includes per-property mapping expression, write_mode, classification, confidence, source, raw batch/row, quality decision, and materialization time.
+- Phase 2 DoD status: closed for scaffold/integration-test level. Real production readiness still requires live HR/Asset/Audit source credentials and a non-env secret manager binding, which belongs to deployment configuration rather than core abstractions.
+- Next step: enter Phase 2.5 security hardening after user confirmation.
 
 ## Working Rules
 
