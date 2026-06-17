@@ -36,6 +36,13 @@
 | S2.5 CQRS projection worker | done | Worker consumes outbox into search/graph projections with observable projection lag | Done: independent `object_search` and `graph_links` checkpoints project outbox edits into `object_search_projection` and `graph_link_projection` without marking outbox published; graph projection handles link/unlink, backfills existing `obj_link` rows, enforces endpoint validation before outbox, and uses PG RLS with markings plus object-type grants |
 | S2.6 Provenance explanation | done | Each materialized property can explain source, mapping version, raw batch, rule decision, and time | Done: `/objects/{rid}/properties/{property_key}/provenance` returns policy-gated mapping/source/raw batch/raw row/quality/materialization metadata without raw row data or property values; residual: per-property source expression details require persisted mapping specs |
 
+## Phase 2 DoD Review
+
+- Story backlog is green and committed through S2.6.
+- Strict DoD gap: CSV and REST have executable mocked connector paths, but JDBC is currently a safe contract plus 501 runtime boundary; closing "3 real sources stable" requires choosing a JDBC runtime/driver and secret resolution approach.
+- Strict DoD gap: property provenance explains mapping/source/raw batch/raw row/quality/time for materialized objects, but persisted per-property mapping expression and confidence require a mapping registry/spec persistence increment.
+- Next step: choose whether to close these Phase 2 DoD gaps before entering Phase 2.5, or explicitly accept the current scaffold-level boundary and start Phase 2.5 security hardening.
+
 ## Working Rules
 
 - One green increment equals one commit.
