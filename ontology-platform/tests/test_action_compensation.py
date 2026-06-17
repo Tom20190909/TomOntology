@@ -44,6 +44,7 @@ def test_applied_action_audit_records_inverse_edit_compensation_plan() -> None:
         )
 
     assert response["status"] == "applied"
+    assert audit.decision["function"] == {"key": "access.request_review", "version": "v1"}
     assert audit.decision["compensation"] == {
         "available": True,
         "edits": [

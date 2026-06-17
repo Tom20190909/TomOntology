@@ -34,6 +34,13 @@ def _input_rid_classifications(db: Session, inp: dict) -> list[str]:
     return levels
 
 
+def _function_trace(action: ActionTypeModel) -> dict[str, str]:
+    return {
+        "key": str(action.definition.get("function_key", action.key)),
+        "version": str(action.definition.get("function_version", "v1")),
+    }
+
+
 def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke) -> ActionResult:
     with tracer.start_as_current_span("action.invoke") as span:
         action_key = action.key
@@ -59,6 +66,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
         fn = ACTION_FUNCTIONS.get(action_key)
         if fn is None:
             return ActionResult(status="denied", reason=f"no function bound to {action_key}")
+        function_trace = _function_trace(action)
         try:
             proposed = fn(db, actor, req.input)
         except ValueError as exc:
@@ -67,7 +75,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 actor=actor.id,
                 action_key=action_key,
                 purpose=req.purpose,
-                decision={"allowed": False, "reason": str(exc)},
+                decision={"allowed": False, "reason": str(exc), "function": function_trace},
                 edits=[],
                 simulation={},
                 status="denied",
@@ -92,7 +100,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 actor=actor.id,
                 action_key=action_key,
                 purpose=req.purpose,
-                decision={"allowed": True, "needs_approval": needs_approval},
+                decision={"allowed": True, "needs_approval": needs_approval, "function": function_trace},
                 edits=proposed_payloads,
                 simulation=sim,
                 status="simulated",
@@ -112,7 +120,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 actor=actor.id,
                 action_key=action_key,
                 purpose=req.purpose,
-                decision={"allowed": True, "needs_approval": True},
+                decision={"allowed": True, "needs_approval": True, "function": function_trace},
                 edits=[],
                 simulation=sim,
                 status="pending_approval",
@@ -141,7 +149,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 actor=actor.id,
                 action_key=action_key,
                 purpose=req.purpose,
-                decision={"allowed": False, "reason": str(exc)},
+                decision={"allowed": False, "reason": str(exc), "function": function_trace},
                 edits=[],
                 simulation=sim,
                 status="denied",
@@ -157,6 +165,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 "allowed": True,
                 "needs_approval": needs_approval,
                 "approved": req.approve,
+                "function": function_trace,
                 "compensation": compensation,
             },
             edits=applied,
