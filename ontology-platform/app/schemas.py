@@ -186,6 +186,29 @@ class ObjectSetResult(BaseModel):
     redactions: int = Field(0, description="properties hidden by policy on returned objects")
 
 
+class WorkbenchObjectSetCreate(BaseModel):
+    key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    display_name: str = Field(..., max_length=256)
+    base_type: str = Field(..., max_length=128)
+    pipeline: list[ObjectSetOp] = []
+
+
+class WorkbenchObjectSetOut(BaseModel):
+    key: str
+    display_name: str
+    owner: str
+    base_type: str
+    pipeline: list[ObjectSetOp]
+    shared_with: list[str]
+    created_at: dt.datetime
+    updated_at: dt.datetime
+    result: ObjectSetResult
+
+
+class WorkbenchObjectSetListOut(BaseModel):
+    objectsets: list[WorkbenchObjectSetOut]
+
+
 # ------------------------------------------------------------------ actions
 class ActionInvoke(BaseModel):
     input: dict[str, Any] = {}

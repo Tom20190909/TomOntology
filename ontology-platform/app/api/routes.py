@@ -34,6 +34,7 @@ from app.models import (
     ObjectTypeModel,
     RawBatchModel,
     SourceRegistryModel,
+    WorkbenchObjectSetModel,
     WritebackAttemptModel,
 )
 from app.schemas import (
@@ -56,6 +57,9 @@ from app.schemas import (
     RawBatchOut,
     SourceCreate,
     SourceOut,
+    WorkbenchObjectSetCreate,
+    WorkbenchObjectSetListOut,
+    WorkbenchObjectSetOut,
 )
 
 router = APIRouter()
@@ -579,6 +583,76 @@ def get_workbench_object_page(rid: str, db: DbSession, actor: CurrentActor) -> d
         "actions": _workbench_actions(db, obj.type, actor),
         "recent_activity": _workbench_recent_activity(db, rid, actor),
     }
+
+
+def _workbench_objectset_accessible(row: WorkbenchObjectSetModel, actor: Actor) -> bool:
+    return row.owner == actor.id or actor.id in [str(item) for item in (row.shared_with or [])]
+
+
+def _workbench_objectset_out(db: Session, row: WorkbenchObjectSetModel, actor: Actor) -> WorkbenchObjectSetOut:
+    pipeline = [ObjectSetOp.model_validate(step) for step in row.pipeline]
+    result = objectset.evaluate(db, row.base_type, pipeline, actor, limit=100)
+    return WorkbenchObjectSetOut(
+        key=row.key,
+        display_name=row.display_name,
+        owner=row.owner,
+        base_type=row.base_type,
+        pipeline=pipeline,
+        shared_with=[str(item) for item in (row.shared_with or [])],
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        result=result,
+    )
+
+
+@router.post(
+    "/workbench/objectsets",
+    response_model=WorkbenchObjectSetOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_workbench_objectset(
+    req: WorkbenchObjectSetCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> WorkbenchObjectSetOut:
+    if db.get(WorkbenchObjectSetModel, req.key) is not None:
+        raise HTTPException(409, "workbench objectset already exists")
+    if db.get(ObjectTypeModel, req.base_type) is None:
+        raise HTTPException(404, "object type not found")
+    row = WorkbenchObjectSetModel(
+        key=req.key,
+        display_name=req.display_name,
+        owner=actor.id,
+        base_type=req.base_type,
+        pipeline=[step.model_dump() for step in req.pipeline],
+        shared_with=[],
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _workbench_objectset_out(db, row, actor)
+
+
+@router.get("/workbench/objectsets", response_model=WorkbenchObjectSetListOut)
+def list_workbench_objectsets(db: DbSession, actor: CurrentActor) -> WorkbenchObjectSetListOut:
+    rows = (
+        db.execute(
+            select(WorkbenchObjectSetModel)
+            .where(WorkbenchObjectSetModel.owner == actor.id)
+            .order_by(WorkbenchObjectSetModel.created_at, WorkbenchObjectSetModel.key)
+        )
+        .scalars()
+        .all()
+    )
+    return WorkbenchObjectSetListOut(objectsets=[_workbench_objectset_out(db, row, actor) for row in rows])
+
+
+@router.get("/workbench/objectsets/{key}", response_model=WorkbenchObjectSetOut)
+def get_workbench_objectset(key: str, db: DbSession, actor: CurrentActor) -> WorkbenchObjectSetOut:
+    row = db.get(WorkbenchObjectSetModel, key)
+    if row is None or not _workbench_objectset_accessible(row, actor):
+        raise HTTPException(404, "workbench objectset not found")
+    return _workbench_objectset_out(db, row, actor)
 
 
 @router.get("/objects/{rid}/properties/{property_key}/provenance", response_model=PropertyProvenanceOut)

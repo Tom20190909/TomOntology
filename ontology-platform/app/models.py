@@ -393,6 +393,20 @@ class ObjectSetSubscriptionModel(Base):
     last_evaluated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class WorkbenchObjectSetModel(Base):
+    __tablename__ = "workbench_objectset"
+    __table_args__ = (Index("ix_workbench_objectset_owner", "owner"),)
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    base_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), nullable=False)
+    pipeline: Mapped[list] = mapped_column(JSON, default=list)
+    shared_with: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AlertEventModel(Base):
     __tablename__ = "alert_event"
     __table_args__ = (
