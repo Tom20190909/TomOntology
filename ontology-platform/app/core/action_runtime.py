@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -25,13 +26,61 @@ def _idempotency_key(action_key: str, inp: dict) -> str:
 
 
 def _input_rid_classifications(db: Session, inp: dict) -> list[str]:
-    levels = []
-    for v in inp.values():
-        if isinstance(v, str) and v.startswith("ri."):
-            obj = db.get(ObjectModel, v)
-            if obj:
-                levels.append((obj.security or {}).get("classification", "internal"))
+    return _rid_classifications(db, _rids_in_value(inp))
+
+
+def _rids_in_value(value: Any) -> set[str]:
+    if isinstance(value, str) and value.startswith("ri."):
+        return {value}
+    if isinstance(value, dict):
+        dict_rids: set[str] = set()
+        for nested in value.values():
+            dict_rids.update(_rids_in_value(nested))
+        return dict_rids
+    if isinstance(value, list):
+        list_rids: set[str] = set()
+        for nested in value:
+            list_rids.update(_rids_in_value(nested))
+        return list_rids
+    return set()
+
+
+def _edit_rids(edit) -> set[str]:
+    rids: set[str] = set()
+    for value in (edit.target_rid, edit.from_rid, edit.to_rid):
+        if isinstance(value, str) and value.startswith("ri."):
+            rids.add(value)
+    if edit.op == "record_er_candidates":
+        for candidate in edit.er_candidates:
+            rids.update(_rids_in_value(candidate))
+    if edit.op == "resolve_er_candidate":
+        rids.update(_rids_in_value(edit.candidate))
+    return rids
+
+
+def _referenced_rids(inp: dict, edits) -> set[str]:
+    rids = _rids_in_value(inp)
+    for edit in edits:
+        rids.update(_edit_rids(edit))
+    return rids
+
+
+def _rid_classifications(db: Session, rids: set[str]) -> list[str]:
+    levels: list[str] = []
+    for rid in sorted(rids):
+        obj = db.get(ObjectModel, rid)
+        if obj:
+            levels.append((obj.security or {}).get("classification", "internal"))
     return levels
+
+
+def _unauthorized_rids(db: Session, actor: Actor, rids: set[str]) -> list[str]:
+    unauthorized: list[str] = []
+    for rid in sorted(rids):
+        obj = db.get(ObjectModel, rid)
+        if obj is not None and not policy.can_see_object(actor, obj.type, obj.security or {}):
+            unauthorized.append(rid)
+    return unauthorized
 
 
 def _function_trace(action: ActionTypeModel) -> dict[str, str]:
@@ -90,12 +139,37 @@ def invoke(
             db.commit()
             return ActionResult(status="denied", reason=str(exc), audit_id=audit.id)
 
+        referenced_rids = _referenced_rids(req.input, proposed)
+        unauthorized = _unauthorized_rids(db, actor, referenced_rids)
+        if unauthorized:
+            audit = write_audit(
+                db,
+                actor=actor.id,
+                action_key=action_key,
+                purpose=req.purpose,
+                decision={
+                    "allowed": False,
+                    "reason": "actor is not authorized for action target",
+                    "function": function_trace,
+                    "target_rids": unauthorized,
+                },
+                edits=[],
+                simulation={},
+                status="denied",
+            )
+            db.commit()
+            return ActionResult(
+                status="denied",
+                reason="actor is not authorized for action target",
+                audit_id=audit.id,
+            )
+
         # 3. simulate (no side effects)
         sim = edit_engine.simulate(db, proposed)
 
         # 4. approval gate (mandatory-marking driven)
         gate_levels = action.definition.get("approval_when_classification_in", [])
-        target_levels = _input_rid_classifications(db, req.input)
+        target_levels = _rid_classifications(db, referenced_rids)
         needs_approval = any(lv in gate_levels for lv in target_levels)
 
         proposed_payloads = [edit_engine.audit_payload(e) for e in proposed]

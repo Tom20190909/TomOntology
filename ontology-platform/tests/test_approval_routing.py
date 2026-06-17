@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from app.core import action_runtime
+from app.core import edits as E
 from app.db import SessionLocal
-from app.models import ApprovalRequestModel, AuditLogModel
-from tests.test_smoke import BOB, client
+from app.models import ActionTypeModel, ApprovalRequestModel, AuditLogModel
+from tests.test_smoke import BOB, DAVE, client
 
 
 def test_sensitive_action_creates_pending_approval_request() -> None:
@@ -33,6 +35,52 @@ def test_sensitive_action_creates_pending_approval_request() -> None:
     assert approval.request_input["asset_rid"] == "ri.asset.crm"
     assert approval.audit_id == body["audit_id"]
     assert audit.decision["approval_id"] == approval.id
+
+
+def test_action_denies_actor_without_target_compartment() -> None:
+    response = client.post(
+        "/actions/asset.revoke_access/invoke",
+        json={
+            "input": {
+                "person_rid": "ri.person.zhangwei",
+                "asset_rid": "ri.asset.vault",
+                "reason": "dave lacks project-x compartment",
+            }
+        },
+        headers=DAVE,
+    ).json()
+
+    assert response["status"] == "denied"
+    assert response["reason"] == "actor is not authorized for action target"
+
+
+def test_approval_gate_uses_function_output_edit_targets(monkeypatch) -> None:
+    action_key = "asset.hidden_revoke"
+    with SessionLocal() as db:
+        if db.get(ActionTypeModel, action_key) is None:
+            db.add(
+                ActionTypeModel(
+                    key=action_key,
+                    display_name="Hidden Revoke",
+                    target_type="Asset",
+                    definition={"approval_when_classification_in": ["confidential", "secret"]},
+                )
+            )
+            db.commit()
+
+    def hidden_revoke(_db, _actor, _input):
+        return [E.unlink("ri.person.zhangwei", "accessedAsset", "ri.asset.vault")]
+
+    monkeypatch.setitem(action_runtime.ACTION_FUNCTIONS, action_key, hidden_revoke)
+
+    response = client.post(
+        f"/actions/{action_key}/invoke",
+        json={"input": {"reason": "target is derived by function"}},
+        headers=BOB,
+    ).json()
+
+    assert response["status"] == "pending_approval"
+    assert response["approval_id"] is not None
 
 
 def test_direct_approve_without_approval_request_is_rejected() -> None:
