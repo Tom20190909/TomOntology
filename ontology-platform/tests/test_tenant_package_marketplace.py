@@ -39,3 +39,29 @@ def test_tenant_package_install_requires_tenant_admin() -> None:
     )
 
     assert response.status_code == 403
+
+
+def test_tenant_ontology_catalog_only_exposes_installed_packages() -> None:
+    with SessionLocal() as db:
+        if db.get(TenantModel, "catalog-acme") is None:
+            db.add(TenantModel(key="catalog-acme", display_name="Catalog Acme"))
+            db.commit()
+    bob_catalog_acme = {"X-Actor-Id": "bob", "X-Tenant-Id": "catalog-acme"}
+
+    install = client.post(
+        "/platform/tenants/default/packages/enterprise_access_risk/install",
+        headers=BOB,
+    )
+    default_types = client.get("/platform/tenants/default/ontology/object-types", headers=BOB)
+    default_actions = client.get("/platform/tenants/default/ontology/action-types", headers=BOB)
+    acme_types = client.get("/platform/tenants/catalog-acme/ontology/object-types", headers=bob_catalog_acme)
+    cross_tenant = client.get("/platform/tenants/default/ontology/object-types", headers=bob_catalog_acme)
+
+    assert install.status_code in {201, 409}
+    assert default_types.status_code == 200
+    assert default_actions.status_code == 200
+    assert acme_types.status_code == 200
+    assert cross_tenant.status_code == 404
+    assert {"Person", "Asset", "RiskFinding"} <= {item["key"] for item in default_types.json()["object_types"]}
+    assert "asset.revoke_access" in {item["key"] for item in default_actions.json()["action_types"]}
+    assert acme_types.json()["object_types"] == []

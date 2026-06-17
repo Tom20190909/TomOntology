@@ -177,6 +177,58 @@ def install_tenant_package(
     return _package_install_out(install)
 
 
+def _installed_package_names(db: Session, tenant_key: str) -> list[str]:
+    return [
+        str(name)
+        for name in db.execute(
+            select(TenantPackageInstallModel.package_name)
+            .where(TenantPackageInstallModel.tenant_key == tenant_key)
+            .order_by(TenantPackageInstallModel.package_name)
+        ).scalars()
+    ]
+
+
+@router.get("/platform/tenants/{tenant_key}/ontology/object-types")
+def list_tenant_object_types(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    package_names = _installed_package_names(db, tenant_key)
+    if not package_names:
+        return {"tenant_key": tenant_key, "object_types": []}
+    rows = (
+        db.execute(
+            select(ObjectTypeModel).where(ObjectTypeModel.package.in_(package_names)).order_by(ObjectTypeModel.key)
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "tenant_key": tenant_key,
+        "object_types": [{"key": row.key, "displayName": row.display_name, "package": row.package} for row in rows],
+    }
+
+
+@router.get("/platform/tenants/{tenant_key}/ontology/action-types")
+def list_tenant_action_types(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    package_names = _installed_package_names(db, tenant_key)
+    if not package_names:
+        return {"tenant_key": tenant_key, "action_types": []}
+    rows = (
+        db.execute(
+            select(ActionTypeModel).where(ActionTypeModel.package.in_(package_names)).order_by(ActionTypeModel.key)
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "tenant_key": tenant_key,
+        "action_types": [
+            {"key": row.key, "displayName": row.display_name, "targetType": row.target_type, "package": row.package}
+            for row in rows
+        ],
+    }
+
+
 # ----------------------------------------------------------------- ontology
 @router.get("/ontology/object-types")
 def list_object_types(db: DbSession) -> list[dict]:
