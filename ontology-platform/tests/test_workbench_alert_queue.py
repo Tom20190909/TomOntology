@@ -99,3 +99,52 @@ def test_workbench_alert_comments_are_scoped_to_visible_alerts() -> None:
             "alert_id": alert.id,
         }
     ]
+
+
+def test_workbench_alert_report_exports_visible_context_and_comments() -> None:
+    with SessionLocal() as db:
+        db.add(
+            ObjectSetSubscriptionModel(
+                key="bob.workbench.report",
+                display_name="Bob workbench report",
+                owner="bob",
+                base_type="Asset",
+                pipeline=[],
+                actor=USERS["bob"].model_dump(),
+            )
+        )
+        db.add(
+            AlertEventModel(
+                subscription_key="bob.workbench.report",
+                object_rid="ri.asset.crm",
+                object_type="Asset",
+                payload={"object_rid": "ri.asset.crm", "object_type": "Asset"},
+            )
+        )
+        db.commit()
+        alert = db.execute(
+            select(AlertEventModel).where(AlertEventModel.subscription_key == "bob.workbench.report")
+        ).scalar_one()
+
+    comment = client.post(
+        f"/workbench/alerts/{alert.id}/comments",
+        json={"body": "Report evidence"},
+        headers=BOB,
+    )
+    bob_report = client.get(f"/workbench/alerts/{alert.id}/report", headers=BOB)
+    alice_report = client.get(f"/workbench/alerts/{alert.id}/report", headers=ALICE)
+
+    assert comment.status_code == 201
+    assert bob_report.status_code == 200
+    assert alice_report.status_code == 404
+    report = bob_report.json()
+    assert report["alert"]["id"] == alert.id
+    assert report["object"]["rid"] == "ri.asset.crm"
+    assert report["comments"] == [
+        {
+            "id": comment.json()["id"],
+            "author": "bob",
+            "body": "Report evidence",
+            "alert_id": alert.id,
+        }
+    ]

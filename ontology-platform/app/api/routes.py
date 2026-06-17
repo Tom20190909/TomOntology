@@ -826,6 +826,10 @@ def list_workbench_alert_comments(alert_id: int, db: DbSession, actor: CurrentAc
     alert = db.get(AlertEventModel, alert_id)
     if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
         raise HTTPException(404, "alert not found")
+    return {"comments": _workbench_alert_comments(db, alert)}
+
+
+def _workbench_alert_comments(db: Session, alert: AlertEventModel) -> list[dict[str, Any]]:
     rows = (
         db.execute(
             select(WorkbenchCommentModel)
@@ -835,7 +839,22 @@ def list_workbench_alert_comments(alert_id: int, db: DbSession, actor: CurrentAc
         .scalars()
         .all()
     )
-    return {"comments": [_workbench_comment_out(row) for row in rows]}
+    return [_workbench_comment_out(row) for row in rows]
+
+
+@router.get("/workbench/alerts/{alert_id}/report")
+def export_workbench_alert_report(alert_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    alert = db.get(AlertEventModel, alert_id)
+    if alert is None:
+        raise HTTPException(404, "alert not found")
+    obj = _alert_visible_to_actor(db, alert, actor)
+    if obj is None:
+        raise HTTPException(404, "alert not found")
+    return {
+        "alert": _workbench_alert_out(db, alert, obj),
+        "object": obj.model_dump(),
+        "comments": _workbench_alert_comments(db, alert),
+    }
 
 
 @router.get("/objects/{rid}/properties/{property_key}/provenance", response_model=PropertyProvenanceOut)
