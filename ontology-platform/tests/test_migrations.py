@@ -62,6 +62,9 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     audit_columns = {column["name"] for column in inspector.get_columns("audit_log")}
     assert {"prev_hash", "row_hash"} <= audit_columns
 
+    approval_columns = {column["name"] for column in inspector.get_columns("approval_request")}
+    assert "idempotency_key" in approval_columns
+
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "property_classifications" in object_projection_columns
     assert "security_tokens" in object_projection_columns
@@ -69,6 +72,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
 
     edit_indexes = inspector.get_indexes("edit_log")
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
+    approval_indexes = inspector.get_indexes("approval_request")
+    assert any(index["unique"] and "pending_idempotency" in index["name"] for index in approval_indexes)
 
     command.downgrade(cfg, "base")
     inspector = inspect(engine)
@@ -325,6 +330,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ix_ontology_vector_projection_projected_outbox_id" in rendered
     assert "ALTER TABLE ontology_vector_projection ENABLE ROW LEVEL SECURITY" in rendered
     assert "CREATE POLICY ontology_vector_projection_visibility" in rendered
+    assert "ALTER TABLE approval_request ADD COLUMN idempotency_key" in rendered
+    assert "uq_approval_request_pending_idempotency_key" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

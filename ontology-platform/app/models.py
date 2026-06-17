@@ -326,6 +326,13 @@ class ApprovalRequestModel(Base):
     __tablename__ = "approval_request"
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_approval_request_status"),
+        Index(
+            "uq_approval_request_pending_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=text("status = 'pending' AND idempotency_key IS NOT NULL"),
+            postgresql_where=text("status = 'pending' AND idempotency_key IS NOT NULL"),
+        ),
         Index("ix_approval_request_status_created_at", "status", "created_at"),
         Index("ix_approval_request_action_key", "action_key"),
     )
@@ -337,6 +344,7 @@ class ApprovalRequestModel(Base):
     purpose: Mapped[str | None] = mapped_column(String(128), nullable=True)
     simulation: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32), default="pending")
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     audit_id: Mapped[int | None] = mapped_column(ForeignKey("audit_log.id"), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     decided_by: Mapped[str | None] = mapped_column(String(128), nullable=True)

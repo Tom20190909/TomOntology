@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Literal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ai.rag import search_contexts
@@ -19,6 +22,17 @@ TIER_RANK = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
 
 def _agent_actor_id(actor: Actor) -> str:
     return f"{AGENT_ACTOR_PREFIX}{actor.id}"
+
+
+def _draft_idempotency_key(actor: Actor, req: AgentInvokeRequest) -> str:
+    raw = {
+        "actor": _agent_actor_id(actor),
+        "action_key": req.action_key,
+        "action_input": req.action_input,
+        "purpose": req.purpose,
+    }
+    digest = hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+    return f"agent-draft:{digest[:32]}"
 
 
 def _binding_for_action(db: Session, action_key: str) -> AgentToolBindingModel | None:
@@ -38,7 +52,21 @@ def _existing_pending_agent_approval(
     action_key: str,
     action_input: dict,
     purpose: str | None,
+    idempotency_key: str | None = None,
 ) -> ApprovalRequestModel | None:
+    if idempotency_key is not None:
+        existing = (
+            db.execute(
+                select(ApprovalRequestModel).where(
+                    ApprovalRequestModel.idempotency_key == idempotency_key,
+                    ApprovalRequestModel.status == "pending",
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            return existing
     rows = (
         db.execute(
             select(ApprovalRequestModel)
@@ -186,12 +214,14 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
             audit_id=audit_id,
         )
 
+    draft_idempotency_key = _draft_idempotency_key(actor, req)
     existing_approval = _existing_pending_agent_approval(
         db,
         actor=actor,
         action_key=req.action_key,
         action_input=req.action_input,
         purpose=req.purpose,
+        idempotency_key=draft_idempotency_key,
     )
     if existing_approval is not None:
         audit_id = _audit_agent_step(
@@ -231,9 +261,53 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
         purpose=req.purpose,
         simulation=preview.simulation,
         status="pending",
+        idempotency_key=draft_idempotency_key,
     )
     db.add(approval)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        existing_approval = _existing_pending_agent_approval(
+            db,
+            actor=actor,
+            action_key=req.action_key,
+            action_input=req.action_input,
+            purpose=req.purpose,
+            idempotency_key=draft_idempotency_key,
+        )
+        if existing_approval is None:
+            raise
+        audit_id = _audit_agent_step(
+            db,
+            actor,
+            req,
+            decision={
+                "allowed": True,
+                "autonomy_tier": req.autonomy_tier,
+                "mode": "draft_action",
+                "action_key": req.action_key,
+                "tool_binding": binding.key,
+                "risk_tier": binding.risk_tier,
+                "preview_audit_id": preview.audit_id,
+                "approval_id": existing_approval.id,
+                "reused_approval": True,
+                "idempotency_conflict": True,
+                "context_rids": context_rids,
+            },
+            simulation=preview.simulation,
+            status="pending_approval",
+        )
+        db.commit()
+        return AgentInvokeOut(
+            status="drafted",
+            autonomy_tier=req.autonomy_tier,
+            message="Existing action draft is already in the approval queue.",
+            contexts=context_outputs,
+            action=preview.model_dump(),
+            audit_id=audit_id,
+            approval_id=existing_approval.id,
+        )
     audit_id = _audit_agent_step(
         db,
         actor,

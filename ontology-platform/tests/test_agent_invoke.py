@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import uuid
+
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core import edit_engine
 from app.core import edits as E
@@ -200,3 +204,34 @@ def test_t1_agent_reuses_existing_pending_approval_for_same_draft() -> None:
         )
     matching = [row for row in pending if row.request_input == action_input and row.purpose == "security_investigation"]
     assert len(matching) == 1
+
+
+def test_pending_agent_approval_idempotency_is_database_enforced() -> None:
+    idempotency_key = f"test-agent-approval-{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        db.add(
+            ApprovalRequestModel(
+                action_key="asset.revoke_access",
+                requested_by="agent:bob",
+                request_input={"asset_rid": "ri.asset.crm"},
+                purpose="security_investigation",
+                simulation={},
+                status="pending",
+                idempotency_key=idempotency_key,
+            )
+        )
+        db.commit()
+
+        db.add(
+            ApprovalRequestModel(
+                action_key="asset.revoke_access",
+                requested_by="agent:bob",
+                request_input={"asset_rid": "ri.asset.crm"},
+                purpose="security_investigation",
+                simulation={},
+                status="pending",
+                idempotency_key=idempotency_key,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
