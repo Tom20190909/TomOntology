@@ -43,6 +43,42 @@ def test_policy_decision_cache_records_hit_metrics() -> None:
     assert after_second == {"hits": 1, "misses": 1, "size": 1}
 
 
+def test_opensearch_token_filter_intersects_markings_and_grants() -> None:
+    token_filter = policy.opensearch_token_filter(USERS["bob"], "Asset")
+
+    assert {"term": {"deleted": False}} in token_filter["bool"]["filter"]
+    assert {"terms": {"type": ["Asset"]}} in token_filter["bool"]["filter"]
+    assert {
+        "terms_set": {
+            "security_tokens": {
+                "terms": [
+                    "classification:public",
+                    "classification:internal",
+                    "classification:confidential",
+                    "classification:secret",
+                    "compartment:project-x",
+                ],
+                "minimum_should_match_field": "security_token_count",
+            }
+        }
+    } in token_filter["bool"]["filter"]
+
+
+def test_opensearch_token_filter_denies_missing_object_grant() -> None:
+    assert policy.opensearch_token_filter(USERS["carol"], "Asset") == {"bool": {"must_not": [{"match_all": {}}]}}
+
+
+def test_opensearch_document_security_tokens_support_subset_filtering() -> None:
+    tokens = policy.opensearch_document_security_tokens(
+        {"classification": "secret", "compartments": ["project-x", "finance"]}
+    )
+
+    assert tokens == {
+        "security_tokens": ["classification:secret", "compartment:finance", "compartment:project-x"],
+        "security_token_count": 3,
+    }
+
+
 def test_policy_context_sets_postgres_rls_gucs() -> None:
     bind = Mock()
     bind.dialect.name = "postgresql"

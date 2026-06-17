@@ -195,6 +195,42 @@ def object_visibility_predicate(actor: Actor, object_type: str | None = None) ->
         return predicate
 
 
+def opensearch_document_security_tokens(security: dict) -> dict[str, Any]:
+    classification = str(security.get("classification", "internal"))
+    raw_compartments = security.get("compartments", [])
+    compartments = raw_compartments if isinstance(raw_compartments, list) else []
+    tokens = [f"classification:{classification}"]
+    tokens.extend(f"compartment:{compartment}" for compartment in sorted({str(item) for item in compartments}))
+    return {"security_tokens": tokens, "security_token_count": len(tokens)}
+
+
+def opensearch_token_filter(actor: Actor, object_type: str | None = None) -> dict[str, Any]:
+    predicate = object_visibility_predicate(actor, object_type)
+    if not predicate.allowed:
+        return {"bool": {"must_not": [{"match_all": {}}]}}
+
+    allowed_tokens = [
+        f"classification:{level}"
+        for level, rank in CLASSIFICATION_RANK.items()
+        if rank <= predicate.max_classification_rank
+    ]
+    allowed_tokens.extend(f"compartment:{compartment}" for compartment in sorted(predicate.compartments))
+    filters: list[dict[str, Any]] = [
+        {"term": {"deleted": False}},
+        {
+            "terms_set": {
+                "security_tokens": {
+                    "terms": allowed_tokens,
+                    "minimum_should_match_field": "security_token_count",
+                }
+            }
+        },
+    ]
+    if predicate.object_types is not None:
+        filters.append({"terms": {"type": sorted(predicate.object_types)}})
+    return {"bool": {"filter": filters}}
+
+
 def can_see_object(actor: Actor, object_type: str, security: dict) -> bool:
     classification = security.get("classification", "internal")
     compartments = security.get("compartments", [])
