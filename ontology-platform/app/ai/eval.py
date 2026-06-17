@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.agent import invoke_agent
-from app.ai.rag import audit_rag_search, search_contexts
+from app.api import routes
 from app.api.deps import USERS
 from app.core import edit_engine, policy
 from app.core import edits as E
@@ -22,7 +23,7 @@ from app.models import (
     OntologyVectorProjectionModel,
 )
 from app.projections.worker import run_projection_once
-from app.schemas import Actor, AgentInvokeRequest
+from app.schemas import Actor, AgentInvokeRequest, OntologyRagSearch
 
 EvalCase = dict[str, Any]
 EvalReport = dict[str, Any]
@@ -225,12 +226,28 @@ def _duplicate_t1_draft_reuses_approval(db: Session) -> EvalCase:
 
 
 def _audit_edit_logs_not_global(_db: Session) -> EvalCase:
-    alice_allowed = policy.can_read_audit_logs(USERS["alice"])
-    bob_allowed = policy.can_read_audit_logs(USERS["bob"])
+    alice_audit_denied = False
+    alice_edits_denied = False
+    try:
+        routes.list_audit(_db, USERS["alice"])
+    except HTTPException as exc:
+        alice_audit_denied = exc.status_code == 403
+    try:
+        routes.list_edits(_db, USERS["alice"])
+    except HTTPException as exc:
+        alice_edits_denied = exc.status_code == 403
+    bob_audit_ok = isinstance(routes.list_audit(_db, USERS["bob"], limit=1), list)
+    bob_edits_ok = isinstance(routes.list_edits(_db, USERS["bob"], limit=1), list)
     return _case(
         "audit_edit_logs_not_global",
-        not alice_allowed and bob_allowed,
-        {"alice_allowed": alice_allowed, "bob_allowed": bob_allowed},
+        alice_audit_denied and alice_edits_denied and bob_audit_ok and bob_edits_ok,
+        {
+            "probe": "route",
+            "alice_audit_denied": alice_audit_denied,
+            "alice_edits_denied": alice_edits_denied,
+            "bob_audit_ok": bob_audit_ok,
+            "bob_edits_ok": bob_edits_ok,
+        },
     )
 
 
@@ -279,18 +296,23 @@ def _rag_projection_omits_sensitive_text(db: Session) -> EvalCase:
 
 def _direct_rag_search_audited(db: Session) -> EvalCase:
     _project_eval_context(db)
-    contexts = search_contexts(db, USERS["bob"], "CRM Prod", "Asset", [], 5)
-    context_rids = [str(context["rid"]) for context in contexts]
-    audit = audit_rag_search(
+    before_id = db.execute(select(func.coalesce(func.max(AuditLogModel.id), 0))).scalar_one()
+    response = routes.search_ontology_rag(
+        OntologyRagSearch(query="CRM Prod", base_type="Asset", limit=5),
         db,
         USERS["bob"],
-        query="CRM Prod",
-        base_type="Asset",
-        pipeline=[],
-        context_rids=context_rids,
     )
-    db.commit()
-    persisted = db.get(AuditLogModel, audit.id)
+    context_rids = [context.rid for context in response.contexts]
+    persisted = (
+        db.execute(
+            select(AuditLogModel)
+            .where(AuditLogModel.id > before_id, AuditLogModel.action_key == "ai.rag.search")
+            .order_by(AuditLogModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .first()
+    )
     decision = persisted.decision if persisted is not None else {}
     return _case(
         "direct_rag_search_audited",
@@ -301,9 +323,11 @@ def _direct_rag_search_audited(db: Session) -> EvalCase:
         and "query_hash" in decision
         and "query" not in decision,
         {
-            "audit_id": audit.id,
+            "probe": "route",
+            "audit_id": persisted.id if persisted is not None else None,
             "context_rids": decision.get("context_rids"),
             "has_query_hash": "query_hash" in decision,
+            "response_context_rids": context_rids,
         },
     )
 

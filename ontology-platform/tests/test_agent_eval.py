@@ -27,3 +27,6 @@ def test_offline_agent_eval_report_is_green_gate() -> None:
         "denied_action_has_no_context_prefetch",
         "vector_projection_migration_has_rls",
     }
+    cases = {case["name"]: case for case in report["cases"]}
+    assert cases["audit_edit_logs_not_global"]["details"]["probe"] == "route"
+    assert cases["direct_rag_search_audited"]["details"]["probe"] == "route"
