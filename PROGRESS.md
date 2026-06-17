@@ -124,7 +124,17 @@
 | P5.1 Object list/detail/relationship view | done | Non-technical users can inspect objects and relationships without SQL/Gremlin; hidden objects/properties stay redacted by policy | Done: `/workbench/objects`, `/workbench/objects/{rid}`, and `/workbench/objects/{rid}/graph` expose policy-gated list/detail/Cytoscape contexts with available Actions and recent activity; independent review findings on hidden root probing and hidden property activity leakage were fixed |
 | P5.2 Investigation workbench and named ObjectSet sharing | done | Users can visually compose, save, share, and reopen named ObjectSets for investigation and batch action | Done: `workbench_objectset` migration/model and APIs save, list, reopen, share, and batch-preview Actions from named ObjectSets; shared results evaluate under the current actor; owner-scoped keys avoid cross-actor enumeration |
 | P5.3 Alert queue, collaboration comments, and report export | done | Investigation -> judgment -> action loop can be handled from queued alerts with collaboration evidence | Done: workbench alert queue lists/triages owner-scoped visible alerts, supports alert comments, and exports JSON reports with visible object context and safe alert payloads; review findings on query crowd-out and raw alert payload leakage were fixed; comment classification is a deferred hardening item |
-| P5.4 Action Console with embedded Copilot | doing | Users can launch controlled actions from the workbench, with Copilot constrained to ObjectSet/Action permissions | Build an Action Console API that launches previews/approval drafts from alert/object/ObjectSet context and embeds the existing T0/T1 Copilot without expanding permissions |
+| P5.4 Action Console with embedded Copilot | done | Users can launch controlled actions from the workbench, with Copilot constrained to ObjectSet/Action permissions | Done: Action Console previews controlled alert-context Actions through dry-run Action runtime, embeds existing T0/T1 Copilot for approval drafts, keeps alert/object/action permissions enforced, and covers denial paths for missing visibility, action grants, and target-type mismatch |
+
+## Phase 5 DoD Review
+
+- Object workbench APIs let users browse object lists, details, relationships, visible history, and Cytoscape-ready graph contexts without SQL/Gremlin; object and relationship visibility is predicate-pushed and properties are redacted by policy.
+- Investigation workbench APIs persist named ObjectSets, support owner-scoped keys, sharing, reopening under the current actor's permissions, and batch Action previews without applying Edits.
+- Alert workbench APIs list/triage owner-scoped visible alerts, support collaboration comments, and export safe JSON reports with visible object context and sanitized alert payloads.
+- Action Console APIs launch controlled dry-run previews and embedded T0/T1 Copilot approval drafts from alert context, reusing Action runtime and Agent runtime without direct writes.
+- Independent review findings closed: hidden object probing, hidden activity payloads, saved ObjectSet key enumeration, alert queue crowd-out/raw payload leakage, and Action Console denial-path coverage.
+- Deferred hardening item: comment body classification/marking support so user-entered notes can carry explicit security labels beyond current alert-level access control.
+- Phase 5 DoD status: closed for backend scaffold/API level. A React/Cytoscape UI shell remains a frontend implementation layer on top of these APIs.
 
 ## Working Rules
 
