@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.audit import write_audit
-from app.core.objectset import _materialize, _property_classifications, _visible_links_of
+from app.core.objectset import _materialize, _property_classifications, _visible_derived_security, _visible_links_of
 from app.core.provenance import explain_derived_property, explain_materialized_property
 from app.db import get_db
 from app.ingest.csv_connector import pull_csv_source
@@ -280,7 +280,7 @@ def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
         primary_key=obj.primary_key,
         properties=props,
         links=_visible_links_of(db, obj.rid, actor),
-        security=mat["security"],
+        security=_visible_derived_security(mat["security"], actor),
         provenance=obj.provenance,
     )
 
@@ -324,7 +324,7 @@ def get_property_provenance(
         raise HTTPException(404, "property not found")
     explanation = explain_materialized_property(db, obj, property_key)
     if explanation is None:
-        explanation = explain_derived_property(db, obj, property_key)
+        explanation = explain_derived_property(db, obj, property_key, actor)
     if explanation is None:
         raise HTTPException(404, "property provenance not found")
     return PropertyProvenanceOut(**explanation)

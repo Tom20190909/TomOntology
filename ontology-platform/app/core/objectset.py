@@ -182,6 +182,31 @@ def _materialize(db: Session, obj: ObjectModel) -> dict:
     }
 
 
+def _visible_derived_security(security: dict[str, Any], actor: Actor) -> dict[str, Any]:
+    visible_security = dict(security)
+    derived_markings = security.get("derived_markings", {})
+    derived_classifications = security.get("derived_classifications", {})
+    visible_markings: dict[str, dict[str, Any]] = {}
+    visible_classifications: dict[str, str] = {}
+    if isinstance(derived_markings, dict):
+        for property_key, marking in derived_markings.items():
+            if not isinstance(property_key, str) or not isinstance(marking, dict):
+                continue
+            raw_compartments = marking.get("compartments", [])
+            compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+            classification = str(marking.get("classification", "internal"))
+            if policy.can_read_marking(actor, classification, compartments):
+                visible_markings[property_key] = {"classification": classification, "compartments": compartments}
+                visible_classifications[property_key] = classification
+    elif isinstance(derived_classifications, dict):
+        for property_key, classification in derived_classifications.items():
+            if isinstance(property_key, str) and policy.can_read_classification(actor, str(classification)):
+                visible_classifications[property_key] = str(classification)
+    visible_security["derived_classifications"] = visible_classifications
+    visible_security["derived_markings"] = visible_markings
+    return visible_security
+
+
 def _visibility_clause(db: Session, actor: Actor, object_type: str | None = None):
     predicate = policy.object_visibility_predicate(actor, object_type)
     return predicate.to_sqlalchemy(db.get_bind().dialect.name)
@@ -362,10 +387,10 @@ def _visible_properties_and_security(
     derived_levels: dict[str, str] = {}
     derived_markings: dict[str, dict[str, Any]] = {}
     for property_key, (value, classification, compartments) in _derived_values(db, item).items():
-        derived_levels[property_key] = classification
-        derived_markings[property_key] = {"classification": classification, "compartments": compartments}
         if policy.can_read_marking(actor, classification, compartments):
             properties[property_key] = value
+            derived_levels[property_key] = classification
+            derived_markings[property_key] = {"classification": classification, "compartments": compartments}
         else:
             redactions += 1
     security["derived_classifications"] = derived_levels

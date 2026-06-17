@@ -8,10 +8,17 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import policy
 from app.models import EditLogModel, MappingSpecModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel
+from app.schemas import Actor
 
 
-def explain_derived_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
+def explain_derived_property(
+    db: Session,
+    obj: ObjectModel,
+    property_key: str,
+    actor: Actor | None = None,
+) -> dict[str, Any] | None:
     from app.ontology.functions import DERIVED_EXPLAINERS
 
     key = f"{obj.type}.{property_key}"
@@ -19,18 +26,54 @@ def explain_derived_property(db: Session, obj: ObjectModel, property_key: str) -
     if explainer is None:
         return None
     evaluation = explainer(db, obj)
+    visible_facts, has_hidden_dependencies = _visible_dependency_facts(
+        evaluation.get("dependency_facts", []),
+        actor,
+    )
     derived = {
         key: value
         for key, value in evaluation.items()
-        if key in {"function", "rule_version", "classification", "compartments", "dependency_facts"}
+        if key in {"function", "rule_version", "classification", "compartments"}
     }
     derived["evaluated_at"] = evaluation.get("evaluated_at") or dt.datetime.now(dt.UTC)
+    derived["dependency_facts"] = visible_facts
+    derived["has_hidden_dependencies"] = has_hidden_dependencies
     return {
         "rid": obj.rid,
         "property": property_key,
         "kind": "derived",
         "derived": derived,
     }
+
+
+def _visible_dependency_facts(raw_facts: Any, actor: Actor | None) -> tuple[list[dict[str, Any]], bool]:
+    if not isinstance(raw_facts, list):
+        return [], False
+    visible: list[dict[str, Any]] = []
+    hidden = False
+    for raw_fact in raw_facts:
+        if not isinstance(raw_fact, dict):
+            hidden = True
+            continue
+        if actor is None or _can_see_dependency_fact(actor, raw_fact):
+            visible.append(raw_fact)
+        else:
+            hidden = True
+    return visible, hidden
+
+
+def _can_see_dependency_fact(actor: Actor, fact: dict[str, Any]) -> bool:
+    target_type = fact.get("target_type")
+    classification = fact.get("classification", "internal")
+    raw_compartments = fact.get("compartments", [])
+    compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+    if not isinstance(target_type, str):
+        return policy.can_read_marking(actor, str(classification), compartments)
+    return policy.can_see_object(
+        actor,
+        target_type,
+        {"classification": str(classification), "compartments": compartments},
+    )
 
 
 def explain_materialized_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
