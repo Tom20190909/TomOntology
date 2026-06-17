@@ -193,6 +193,10 @@ class WorkbenchObjectSetCreate(BaseModel):
     pipeline: list[ObjectSetOp] = []
 
 
+class WorkbenchObjectSetShare(BaseModel):
+    shared_with: list[str] = []
+
+
 class WorkbenchObjectSetOut(BaseModel):
     key: str
     display_name: str

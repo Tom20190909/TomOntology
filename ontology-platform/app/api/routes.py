@@ -60,6 +60,7 @@ from app.schemas import (
     WorkbenchObjectSetCreate,
     WorkbenchObjectSetListOut,
     WorkbenchObjectSetOut,
+    WorkbenchObjectSetShare,
 )
 
 router = APIRouter()
@@ -637,14 +638,13 @@ def create_workbench_objectset(
 def list_workbench_objectsets(db: DbSession, actor: CurrentActor) -> WorkbenchObjectSetListOut:
     rows = (
         db.execute(
-            select(WorkbenchObjectSetModel)
-            .where(WorkbenchObjectSetModel.owner == actor.id)
-            .order_by(WorkbenchObjectSetModel.created_at, WorkbenchObjectSetModel.key)
+            select(WorkbenchObjectSetModel).order_by(WorkbenchObjectSetModel.created_at, WorkbenchObjectSetModel.key)
         )
         .scalars()
         .all()
     )
-    return WorkbenchObjectSetListOut(objectsets=[_workbench_objectset_out(db, row, actor) for row in rows])
+    visible = [row for row in rows if _workbench_objectset_accessible(row, actor)]
+    return WorkbenchObjectSetListOut(objectsets=[_workbench_objectset_out(db, row, actor) for row in visible])
 
 
 @router.get("/workbench/objectsets/{key}", response_model=WorkbenchObjectSetOut)
@@ -652,6 +652,25 @@ def get_workbench_objectset(key: str, db: DbSession, actor: CurrentActor) -> Wor
     row = db.get(WorkbenchObjectSetModel, key)
     if row is None or not _workbench_objectset_accessible(row, actor):
         raise HTTPException(404, "workbench objectset not found")
+    return _workbench_objectset_out(db, row, actor)
+
+
+@router.post("/workbench/objectsets/{key}/share", response_model=WorkbenchObjectSetOut)
+def share_workbench_objectset(
+    key: str,
+    req: WorkbenchObjectSetShare,
+    db: DbSession,
+    actor: CurrentActor,
+) -> WorkbenchObjectSetOut:
+    row = db.get(WorkbenchObjectSetModel, key)
+    if row is None:
+        raise HTTPException(404, "workbench objectset not found")
+    if row.owner != actor.id:
+        raise HTTPException(403, "only the owner can share this workbench objectset")
+    row.shared_with = sorted({str(item) for item in req.shared_with if str(item) and str(item) != row.owner})
+    row.updated_at = dt.datetime.now(dt.UTC)
+    db.commit()
+    db.refresh(row)
     return _workbench_objectset_out(db, row, actor)
 
 
