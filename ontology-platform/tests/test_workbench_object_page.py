@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy import event, select
 
 from app.core import edit_engine
@@ -94,6 +96,57 @@ def test_workbench_relationship_views_do_not_fetch_hidden_neighbor_objects() -> 
         and "json_extract(obj.security" not in statement
     ]
     assert unguarded_hidden_object_fetches == []
+
+
+def test_workbench_root_object_does_not_probe_hidden_rids() -> None:
+    statements: list[tuple[str, object]] = []
+
+    def capture_sql(_conn, _cursor, statement, parameters, _context, _executemany):
+        statements.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        hidden_page = client.get("/workbench/objects/ri.asset.crm", headers=ALICE)
+        missing_page = client.get("/workbench/objects/ri.asset.missing", headers=ALICE)
+        hidden_graph = client.get("/workbench/objects/ri.asset.crm/graph", headers=ALICE)
+        missing_graph = client.get("/workbench/objects/ri.asset.missing/graph", headers=ALICE)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert hidden_page.status_code == 404
+    assert missing_page.status_code == 404
+    assert hidden_graph.status_code == 404
+    assert missing_graph.status_code == 404
+    unguarded_hidden_root_fetches = [
+        (statement, parameters)
+        for statement, parameters in statements
+        if "FROM obj" in statement
+        and "ri.asset.crm" in str(parameters)
+        and "json_extract(obj.security" not in statement
+    ]
+    assert unguarded_hidden_root_fetches == []
+
+
+def test_workbench_recent_activity_redacts_hidden_property_payloads() -> None:
+    action_key = f"test.workbench.hidden_history.{uuid.uuid4().hex}"
+    hidden_value = f"WB-HIDDEN-{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        edit_engine.apply(
+            db,
+            [modify("ri.person.zhangwei", "salaryBand", hidden_value)],
+            actor="test",
+            action_key=action_key,
+            idempotency_key=action_key,
+        )
+        db.commit()
+
+    body = client.get("/workbench/objects/ri.person.zhangwei", headers=ALICE).json()
+    matching_events = [event for event in body["recent_activity"] if event["action"] == action_key]
+
+    assert matching_events
+    assert "salaryBand" not in str(matching_events)
+    assert hidden_value not in str(matching_events)
+    assert "[redacted-property]" in str(matching_events)
 
 
 def test_workbench_object_page_returns_policy_safe_context() -> None:

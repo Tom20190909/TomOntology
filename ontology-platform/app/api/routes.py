@@ -330,20 +330,8 @@ def invoke_ai_agent(req: AgentInvokeRequest, db: DbSession, actor: CurrentActor)
 
 
 # ----------------------------------------------------------------- single object
-@router.get("/objects/{rid}", response_model=ObjectOut)
-def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
-    policy.install_database_policy_context(db, actor)
-    obj = db.get(ObjectModel, rid)
-    if not obj or obj.deleted:
-        raise HTTPException(404, "object not found")
+def _object_out_from_model(db: Session, obj: ObjectModel, actor: Actor) -> ObjectOut:
     mat = _materialize(db, obj)
-    sec = mat["security"]
-    eff = {
-        "classification": sec.get("effective_classification", sec.get("classification", "internal")),
-        "compartments": sec.get("compartments", []),
-    }
-    if not policy.can_see_object(actor, obj.type, eff):
-        raise HTTPException(403, "not authorized for this object")
     prop_classes = _property_classifications(db, obj.type)
     prop_classes.update(mat["security"].get("derived_classifications", {}))
     props, _ = policy.redact_properties(
@@ -363,11 +351,42 @@ def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
     )
 
 
+@router.get("/objects/{rid}", response_model=ObjectOut)
+def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
+    policy.install_database_policy_context(db, actor)
+    obj = db.get(ObjectModel, rid)
+    if not obj or obj.deleted:
+        raise HTTPException(404, "object not found")
+    mat = _materialize(db, obj)
+    sec = mat["security"]
+    eff = {
+        "classification": sec.get("effective_classification", sec.get("classification", "internal")),
+        "compartments": sec.get("compartments", []),
+    }
+    if not policy.can_see_object(actor, obj.type, eff):
+        raise HTTPException(403, "not authorized for this object")
+    return _object_out_from_model(db, obj, actor)
+
+
+def _visible_workbench_object(db: Session, rid: str, actor: Actor) -> ObjectOut:
+    policy.install_database_policy_context(db, actor)
+    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
+        raise HTTPException(404, "object not found")
+    visibility_filter: Any = visibility_clause
+    obj = db.execute(
+        select(ObjectModel).where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter).limit(1)
+    ).scalar_one_or_none()
+    if obj is None:
+        raise HTTPException(404, "object not found")
+    return _object_out_from_model(db, obj, actor)
+
+
 def _visible_object_or_none(db: Session, rid: str, actor: Actor) -> ObjectOut | None:
     try:
-        return get_object(rid, db, actor)
+        return _visible_workbench_object(db, rid, actor)
     except HTTPException as exc:
-        if exc.status_code in {403, 404}:
+        if exc.status_code == 404:
             return None
         raise
 
@@ -471,7 +490,7 @@ def _workbench_recent_activity(db: Session, rid: str, actor: Actor, limit: int =
             "target": _sanitize_rids_for_actor(db, actor, row.target_rid),
             "actor": row.actor,
             "action": row.action_key,
-            "payload": _sanitize_rids_for_actor(db, actor, row.payload),
+            "payload": _sanitize_edit_payload_for_actor(db, actor, row.target_rid, row.payload),
         }
         for row in rows
     ]
@@ -528,7 +547,7 @@ def _workbench_graph_node(obj: ObjectOut) -> dict[str, Any]:
 
 @router.get("/workbench/objects/{rid}/graph")
 def get_workbench_object_graph(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
-    root = get_object(rid, db, actor)
+    root = _visible_workbench_object(db, rid, actor)
     nodes: dict[str, dict[str, Any]] = {root.rid: _workbench_graph_node(root)}
     edges: list[dict[str, Any]] = []
     links = _visible_workbench_links(db, rid, actor, "outgoing") + _visible_workbench_links(db, rid, actor, "incoming")
@@ -553,7 +572,7 @@ def get_workbench_object_graph(rid: str, db: DbSession, actor: CurrentActor) -> 
 
 @router.get("/workbench/objects/{rid}")
 def get_workbench_object_page(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
-    obj = get_object(rid, db, actor)
+    obj = _visible_workbench_object(db, rid, actor)
     return {
         "object": obj.model_dump(),
         "relationships": _visible_workbench_relationships(db, rid, actor),
@@ -772,6 +791,7 @@ def reject_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Actio
 
 # ----------------------------------------------------------------- audit / edits
 REDACTED_RID = "[redacted-rid]"
+REDACTED_PROPERTY = "[redacted-property]"
 
 
 def _rid_visible_to_actor(db: Session, actor: Actor, rid: str) -> bool:
@@ -787,6 +807,29 @@ def _rid_visible_to_actor(db: Session, actor: Actor, rid: str) -> bool:
     return visible_rid is not None
 
 
+def _visible_object_type_for_rid(db: Session, actor: Actor, rid: str) -> str | None:
+    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
+        return None
+    visibility_filter: Any = visibility_clause
+    object_type = db.execute(
+        select(ObjectModel.type)
+        .where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter)
+        .limit(1)
+    ).scalar_one_or_none()
+    return str(object_type) if object_type is not None else None
+
+
+def _can_read_target_property(db: Session, actor: Actor, target_rid: str | None, property_key: str) -> bool:
+    if target_rid is None:
+        return False
+    object_type = _visible_object_type_for_rid(db, actor, target_rid)
+    if object_type is None:
+        return False
+    property_classifications = _property_classifications(db, object_type)
+    return policy.can_read_classification(actor, property_classifications.get(property_key, "internal"))
+
+
 def _sanitize_rids_for_actor(db: Session, actor: Actor, value: Any) -> Any:
     if isinstance(value, str):
         if not value.startswith("ri."):
@@ -799,6 +842,20 @@ def _sanitize_rids_for_actor(db: Session, actor: Actor, value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _sanitize_rids_for_actor(db, actor, nested) for key, nested in value.items()}
     return value
+
+
+def _sanitize_edit_payload_for_actor(db: Session, actor: Actor, target_rid: str | None, payload: Any) -> Any:
+    sanitized = _sanitize_rids_for_actor(db, actor, payload)
+    if not isinstance(sanitized, dict):
+        return sanitized
+    property_key = sanitized.get("property")
+    if sanitized.get("op") == "modify" and isinstance(property_key, str):
+        if not _can_read_target_property(db, actor, target_rid, property_key):
+            sanitized = dict(sanitized)
+            sanitized["property"] = REDACTED_PROPERTY
+            if "value" in sanitized:
+                sanitized["value"] = REDACTED_PROPERTY
+    return sanitized
 
 
 @router.get("/audit")
