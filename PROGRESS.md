@@ -86,7 +86,17 @@
 | P4.1 Derived Property framework | done | Derived values have explicit dependency facts, rule/function version, evaluation time, high-water classification, and policy-safe explanation | Done: `Person.riskScore` exposes rule version, dependency facts, evaluation time, high-water classification and compartments; hidden derived markings and dependency facts are redacted by actor permissions |
 | P4.2 Rule Function and materialization strategy | done | Rule functions can materialize new facts or conclusions after data changes with real-time or async strategy and audit/provenance | Done: `rule.evaluate_access_risk` materializes high-risk `RiskFinding` conclusions through Action runtime, and `rule_access_risk` worker consumes outbox changes to run the same rule asynchronously |
 | P4.3 Conclusion explanation chain | done | A user can trace any risk/eligibility/status conclusion to allowed source facts, hidden-source placeholders, rule version, and time | Done: `/objects/{rid}/explanation` explains rule-conclusion `RiskFinding` objects with rule/version, derived input, evaluation time, visible dependency facts, and hidden-dependency placeholders |
-| P4.4 Named ObjectSet alert subscription | doing | A named ObjectSet subscription detects new members and enqueues alerts without leaking unauthorized objects | Use high-risk access ObjectSet as the first subscription |
+| P4.4 Named ObjectSet alert subscription | done | A named ObjectSet subscription detects new members and enqueues alerts without leaking unauthorized objects | Done: `objectset_subscription` and `alert_event` persist named ObjectSet subscriptions and queued alerts; alert worker evaluates with the subscription actor and enqueues only newly visible members with minimal payload |
+
+## Phase 4 DoD Review
+
+- Derived `Person.riskScore` now carries rule version, dependency facts, evaluation time, high-water classification, and dependency compartments; hidden derived markings and hidden dependency facts are redacted by actor permissions.
+- `rule.evaluate_access_risk` materializes high-risk `RiskFinding` conclusions through Action -> Function -> Edits -> Apply with deterministic idempotency, rule provenance, high-water security, and audit/outbox coverage.
+- `rule_access_risk` worker consumes outbox changes and invokes the same Action runtime for async rule materialization after data changes.
+- `/objects/{rid}/explanation` explains rule-conclusion objects with rule/version, derived input, evaluation time, visible dependency facts, and hidden-dependency placeholders.
+- Named ObjectSet subscriptions persist in Alembic-managed tables and alert worker enqueues only subscription-actor-visible new members with minimal alert payload.
+- Independent review findings closed: normal object/ObjectSet reads redact rule dependency provenance; Action runtime authorizes create object type grants and provenance dependency RIDs before returning create payloads; alert worker expands beyond the first 1000 visible members instead of permanently skipping later members.
+- Phase 4 DoD status: closed for backend scaffold/integration-test level. Next step: wait for confirmation before Phase 4.5 AI plane MVP.
 
 ## Working Rules
 
