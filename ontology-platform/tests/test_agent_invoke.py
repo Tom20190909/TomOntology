@@ -82,6 +82,31 @@ def test_t0_agent_cannot_draft_actions() -> None:
     assert response.json()["approval_id"] is None
 
 
+def test_denied_agent_action_does_not_prefetch_rag_context(monkeypatch) -> None:
+    def fail_if_rag_is_called(*_args, **_kwargs):
+        raise AssertionError("denied action requests must be rejected before RAG retrieval")
+
+    monkeypatch.setattr("app.ai.agent.search_contexts", fail_if_rag_is_called)
+
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "Internal Wiki",
+            "autonomy_tier": "T1",
+            "action_key": "asset.revoke_access",
+            "action_input": {
+                "person_rid": "ri.person.lina",
+                "asset_rid": "ri.asset.wiki",
+                "reason": "alice lacks revoke permission",
+            },
+        },
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "denied"
+
+
 def test_t1_agent_drafts_action_into_approval_queue_without_applying_edits() -> None:
     action_input = {
         "person_rid": "ri.person.zhangwei",

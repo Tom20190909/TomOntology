@@ -112,6 +112,18 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
     if req.autonomy_tier == "T0" and req.action_key is not None:
         return _deny(db, actor, req, "T0 agents cannot draft or invoke actions")
 
+    binding: AgentToolBindingModel | None = None
+    action: ActionTypeModel | None = None
+    if req.action_key is not None:
+        binding = _binding_for_action(db, req.action_key)
+        action = db.get(ActionTypeModel, req.action_key)
+        if binding is None or action is None:
+            return _deny(db, actor, req, "agent tool is not bound or installed")
+        if not policy.can_perform_action(actor, req.action_key):
+            return _deny(db, actor, req, "actor lacks permission for this agent tool")
+        if TIER_RANK[req.autonomy_tier] < TIER_RANK[str(binding.autonomy_tier)]:
+            return _deny(db, actor, req, "requested autonomy tier is below the tool requirement")
+
     contexts = search_contexts(db, actor, req.task, req.base_type, req.pipeline, req.limit)
     context_rids = [str(context["rid"]) for context in contexts]
     context_outputs = _context_outputs(contexts)
@@ -139,14 +151,8 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
             audit_id=audit_id,
         )
 
-    binding = _binding_for_action(db, req.action_key)
-    action = db.get(ActionTypeModel, req.action_key)
     if binding is None or action is None:
         return _deny(db, actor, req, "agent tool is not bound or installed")
-    if not policy.can_perform_action(actor, req.action_key):
-        return _deny(db, actor, req, "actor lacks permission for this agent tool")
-    if TIER_RANK[req.autonomy_tier] < TIER_RANK[str(binding.autonomy_tier)]:
-        return _deny(db, actor, req, "requested autonomy tier is below the tool requirement")
 
     preview = action_runtime.invoke(
         db,
