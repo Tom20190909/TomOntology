@@ -139,3 +139,39 @@ def test_t1_agent_drafts_action_into_approval_queue_without_applying_edits() -> 
     assert preview_audit is not None
     assert preview_audit.is_agent is True
     assert preview_audit.status == "simulated"
+
+
+def test_t1_agent_reuses_existing_pending_approval_for_same_draft() -> None:
+    action_input = {
+        "person_rid": "ri.person.zhangwei",
+        "asset_rid": "ri.asset.crm",
+        "reason": "agent duplicate draft guard",
+    }
+    payload = {
+        "task": "draft duplicate-safe revocation",
+        "autonomy_tier": "T1",
+        "action_key": "asset.revoke_access",
+        "action_input": action_input,
+        "purpose": "security_investigation",
+    }
+
+    first = client.post("/ai/agent/invoke", json=payload, headers=BOB).json()
+    second = client.post("/ai/agent/invoke", json=payload, headers=BOB).json()
+
+    assert first["status"] == "drafted"
+    assert second["status"] == "drafted"
+    assert second["approval_id"] == first["approval_id"]
+    with SessionLocal() as db:
+        pending = (
+            db.execute(
+                select(ApprovalRequestModel).where(
+                    ApprovalRequestModel.requested_by == "agent:bob",
+                    ApprovalRequestModel.action_key == "asset.revoke_access",
+                    ApprovalRequestModel.status == "pending",
+                )
+            )
+            .scalars()
+            .all()
+        )
+    matching = [row for row in pending if row.request_input == action_input and row.purpose == "security_investigation"]
+    assert len(matching) == 1

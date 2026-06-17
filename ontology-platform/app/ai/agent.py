@@ -31,6 +31,33 @@ def _binding_for_action(db: Session, action_key: str) -> AgentToolBindingModel |
     ).scalar_one_or_none()
 
 
+def _existing_pending_agent_approval(
+    db: Session,
+    *,
+    actor: Actor,
+    action_key: str,
+    action_input: dict,
+    purpose: str | None,
+) -> ApprovalRequestModel | None:
+    rows = (
+        db.execute(
+            select(ApprovalRequestModel)
+            .where(
+                ApprovalRequestModel.requested_by == _agent_actor_id(actor),
+                ApprovalRequestModel.action_key == action_key,
+                ApprovalRequestModel.status == "pending",
+            )
+            .order_by(ApprovalRequestModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        if row.request_input == action_input and row.purpose == purpose:
+            return row
+    return None
+
+
 def _context_outputs(contexts: list[dict]) -> list[OntologyRagContextOut]:
     return [OntologyRagContextOut(**context) for context in contexts]
 
@@ -151,6 +178,44 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
             contexts=context_outputs,
             action=preview.model_dump(),
             audit_id=audit_id,
+        )
+
+    existing_approval = _existing_pending_agent_approval(
+        db,
+        actor=actor,
+        action_key=req.action_key,
+        action_input=req.action_input,
+        purpose=req.purpose,
+    )
+    if existing_approval is not None:
+        audit_id = _audit_agent_step(
+            db,
+            actor,
+            req,
+            decision={
+                "allowed": True,
+                "autonomy_tier": req.autonomy_tier,
+                "mode": "draft_action",
+                "action_key": req.action_key,
+                "tool_binding": binding.key,
+                "risk_tier": binding.risk_tier,
+                "preview_audit_id": preview.audit_id,
+                "approval_id": existing_approval.id,
+                "reused_approval": True,
+                "context_rids": context_rids,
+            },
+            simulation=preview.simulation,
+            status="pending_approval",
+        )
+        db.commit()
+        return AgentInvokeOut(
+            status="drafted",
+            autonomy_tier=req.autonomy_tier,
+            message="Existing action draft is already in the approval queue.",
+            contexts=context_outputs,
+            action=preview.model_dump(),
+            audit_id=audit_id,
+            approval_id=existing_approval.id,
         )
 
     approval = ApprovalRequestModel(
