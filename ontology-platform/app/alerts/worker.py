@@ -27,23 +27,30 @@ def run_alert_subscriptions_once(db: Session) -> AlertRunResult:
     for subscription in subscriptions:
         actor = Actor.model_validate(subscription.actor)
         pipeline = [ObjectSetOp.model_validate(step) for step in subscription.pipeline]
-        result = objectset.evaluate(db, subscription.base_type, pipeline, actor, limit=1000)
-        for obj in result.objects:
-            if _alert_exists(db, subscription.key, obj.rid):
-                continue
-            db.add(
-                AlertEventModel(
-                    subscription_key=subscription.key,
-                    object_rid=obj.rid,
-                    object_type=obj.type,
-                    payload={
-                        "subscription_key": subscription.key,
-                        "object_rid": obj.rid,
-                        "object_type": obj.type,
-                    },
+        emitted_rids: set[str] = set()
+        limit = 1000
+        while True:
+            result = objectset.evaluate(db, subscription.base_type, pipeline, actor, limit=limit)
+            for obj in result.objects:
+                if obj.rid in emitted_rids or _alert_exists(db, subscription.key, obj.rid):
+                    continue
+                db.add(
+                    AlertEventModel(
+                        subscription_key=subscription.key,
+                        object_rid=obj.rid,
+                        object_type=obj.type,
+                        payload={
+                            "subscription_key": subscription.key,
+                            "object_rid": obj.rid,
+                            "object_type": obj.type,
+                        },
+                    )
                 )
-            )
-            enqueued += 1
+                emitted_rids.add(obj.rid)
+                enqueued += 1
+            if result.total < limit:
+                break
+            limit += 1000
         subscription.last_evaluated_at = now
         db.flush()
     return AlertRunResult(processed=len(subscriptions), enqueued=enqueued)
