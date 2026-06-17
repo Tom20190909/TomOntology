@@ -8,6 +8,7 @@ Edits — it never mutates the DB directly. The Edit Engine applies the result.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 from collections.abc import Callable
 from typing import Any
 
@@ -32,6 +33,8 @@ from app.schemas import Actor, RawBatchCreate, SourceCreate
 
 # ----------------------------------------------------------- derived properties
 RISK_SCORE_RULE_VERSION = "Person.riskScore.v1"
+HIGH_ACCESS_RULE_KEY = "access-risk.high-access"
+HIGH_ACCESS_THRESHOLD = 0.5
 
 
 def _risk_score_evaluation(db: Session, obj: ObjectModel) -> dict[str, Any]:
@@ -114,6 +117,61 @@ def _request_review(db: Session, actor: Actor, inp: dict) -> list[Edit]:
     )
     assert finding.rid is not None
     return [finding, E.link(finding.rid, "aboutPerson", inp["person_rid"])]
+
+
+def _evaluate_access_risk(db: Session, actor: Actor, inp: dict) -> list[Edit]:
+    person_rid = inp.get("person_rid")
+    rule_version = inp.get("rule_version", "access-risk.high-access.v1")
+    if not isinstance(person_rid, str):
+        raise ValueError("person_rid is required")
+    if not isinstance(rule_version, str) or not rule_version:
+        raise ValueError("rule_version is required")
+    person = db.get(ObjectModel, person_rid)
+    if person is None or person.deleted or person.type != "Person":
+        raise ValueError("person not found")
+
+    evaluation = _risk_score_evaluation(db, person)
+    risk_score = float(evaluation["value"])
+    if risk_score < HIGH_ACCESS_THRESHOLD:
+        return []
+
+    finding_rid = _rule_finding_rid(person_rid, rule_version)
+    if db.get(ObjectModel, finding_rid) is not None:
+        return []
+    raw_compartments = evaluation.get("compartments", [])
+    compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+    security: dict[str, Any] = {"classification": str(evaluation["classification"])}
+    if compartments:
+        security["compartments"] = compartments
+    provenance = {
+        "kind": "rule_conclusion",
+        "rule_key": HIGH_ACCESS_RULE_KEY,
+        "rule_version": rule_version,
+        "derived_property": "Person.riskScore",
+        "derived_rule_version": evaluation["rule_version"],
+        "risk_score": risk_score,
+        "threshold": HIGH_ACCESS_THRESHOLD,
+        "evaluated_at": dt.datetime.now(dt.UTC).isoformat(),
+        "dependency_facts": evaluation["dependency_facts"],
+    }
+    finding = E.create(
+        "RiskFinding",
+        rid=finding_rid,
+        primary_key={"rule": HIGH_ACCESS_RULE_KEY, "person_rid": person_rid},
+        properties={
+            "severity": "high",
+            "status": "open",
+            "reason": f"riskScore {risk_score:.2f} met {HIGH_ACCESS_RULE_KEY} threshold",
+        },
+        security=security,
+        provenance=provenance,
+    )
+    return [finding, E.link(finding_rid, "aboutPerson", person_rid)]
+
+
+def _rule_finding_rid(person_rid: str, rule_version: str) -> str:
+    digest = hashlib.sha256(f"{HIGH_ACCESS_RULE_KEY}:{rule_version}:{person_rid}".encode()).hexdigest()[:16]
+    return f"ri.riskfinding.rule.{digest}"
 
 
 def _register_source(db: Session, actor: Actor, inp: dict) -> list[Edit]:
@@ -290,6 +348,7 @@ ACTION_FUNCTIONS: dict[str, Callable[[Session, Actor, dict], list[Edit]]] = {
     "asset.revoke_access": _revoke_access,
     "risk.mark_false_positive": _mark_false_positive,
     "access.request_review": _request_review,
+    "rule.evaluate_access_risk": _evaluate_access_risk,
     "source.register": _register_source,
     "source.land_raw_batch": _land_raw_batch,
     "mapping.evaluate_quality": _evaluate_quality,

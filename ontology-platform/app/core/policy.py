@@ -37,7 +37,12 @@ ROLE_OBJECT_GRANTS: dict[str, set[str]] = {
 ROLE_ACTION_GRANTS: dict[str, set[str]] = {
     "admin": {"*"},
     "security-analyst": {"risk.mark_false_positive", "access.request_review"},
-    "security-admin": {"asset.revoke_access", "risk.mark_false_positive", "access.request_review"},
+    "security-admin": {
+        "asset.revoke_access",
+        "risk.mark_false_positive",
+        "access.request_review",
+        "rule.evaluate_access_risk",
+    },
 }
 
 

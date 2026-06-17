@@ -85,6 +85,20 @@ def _unauthorized_rids(db: Session, actor: Actor, rids: set[str]) -> list[str]:
     return unauthorized
 
 
+def _unauthorized_edit_markings(actor: Actor, edits) -> list[str]:
+    unauthorized: list[str] = []
+    for edit in edits:
+        if edit.op != "create":
+            continue
+        security = edit.security or {"classification": "internal"}
+        raw_compartments = security.get("compartments", [])
+        compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+        classification = str(security.get("classification", "internal"))
+        if not policy.can_read_marking(actor, classification, compartments):
+            unauthorized.append(edit.rid or edit.type or "created object")
+    return unauthorized
+
+
 def _function_trace(action: ActionTypeModel) -> dict[str, str]:
     return {
         "key": str(action.definition.get("function_key", action.key)),
@@ -171,6 +185,7 @@ def invoke(
 
         referenced_rids = _referenced_rids(req.input, proposed)
         unauthorized = _unauthorized_rids(db, actor, referenced_rids)
+        unauthorized.extend(_unauthorized_edit_markings(actor, proposed))
         if unauthorized:
             audit = write_audit(
                 db,

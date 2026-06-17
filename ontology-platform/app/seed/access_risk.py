@@ -69,6 +69,17 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
         {"input": {"person_rid": "Person", "reason": "string"}},
     ),
     (
+        "rule.evaluate_access_risk",
+        "Evaluate Access Risk Rule",
+        "RiskFinding",
+        {
+            "input": {"person_rid": "Person", "rule_version": "string"},
+            "function_key": "rule.access_risk.high_access",
+            "function_version": "v1",
+            "platform_action": True,
+        },
+    ),
+    (
         "source.register",
         "Register Source",
         "Asset",
