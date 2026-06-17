@@ -25,6 +25,7 @@ from app.models import (
     ObjectTypeModel,
     RawBatchModel,
     SourceRegistryModel,
+    WritebackAttemptModel,
 )
 from app.schemas import (
     ActionInvoke,
@@ -317,6 +318,77 @@ def invoke_action(key: str, req: ActionInvoke, db: DbSession, actor: CurrentActo
     if not action:
         raise HTTPException(404, "action type not found")
     return action_runtime.invoke(db, action, actor, req)
+
+
+def _writeback_targets(edits: list[dict]) -> list[dict[str, str]]:
+    targets: list[dict[str, str]] = []
+    for edit in edits:
+        if edit.get("op") == "unlink" and edit.get("link_type") == "accessedAsset":
+            from_rid = edit.get("from_rid")
+            to_rid = edit.get("to_rid")
+            if isinstance(from_rid, str) and isinstance(to_rid, str):
+                targets.append({"person_rid": from_rid, "asset_rid": to_rid})
+    return targets
+
+
+def _writeback_statuses(db: Session, audit: AuditLogModel) -> list[dict[str, Any]]:
+    targets = _writeback_targets(audit.edits)
+    if not targets:
+        return []
+    rows = (
+        db.execute(
+            select(WritebackAttemptModel)
+            .where(WritebackAttemptModel.action_key == audit.action_key)
+            .order_by(WritebackAttemptModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "id": row.id,
+            "adapter": row.adapter,
+            "status": row.status,
+            "target": row.target,
+            "result": row.result,
+            "attempted_at": row.attempted_at.isoformat(),
+        }
+        for row in rows
+        if row.target in targets
+    ]
+
+
+@router.get("/actions/executions/{audit_id}")
+def get_action_execution(audit_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    audit = db.get(AuditLogModel, audit_id)
+    if audit is None:
+        raise HTTPException(404, "action execution not found")
+    if audit.actor != actor.id and not policy.can_perform_action(actor, audit.action_key):
+        raise HTTPException(403, "not authorized for this action execution")
+
+    approval = None
+    approval_id = audit.decision.get("approval_id")
+    if isinstance(approval_id, int):
+        approval_row = db.get(ApprovalRequestModel, approval_id)
+        if approval_row is not None:
+            approval = {
+                "id": approval_row.id,
+                "status": approval_row.status,
+                "requested_by": approval_row.requested_by,
+                "decided_by": approval_row.decided_by,
+                "decided_at": approval_row.decided_at.isoformat() if approval_row.decided_at else None,
+            }
+    return {
+        "audit_id": audit.id,
+        "action_key": audit.action_key,
+        "actor": audit.actor,
+        "status": audit.status,
+        "decision": audit.decision,
+        "simulation": audit.simulation,
+        "edits": audit.edits,
+        "approval": approval,
+        "writebacks": _writeback_statuses(db, audit),
+    }
 
 
 @router.post("/approvals/{approval_id}/approve", response_model=ActionResult)
