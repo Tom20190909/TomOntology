@@ -123,7 +123,7 @@
 |---|---|---|---|
 | P5.1 Object list/detail/relationship view | done | Non-technical users can inspect objects and relationships without SQL/Gremlin; hidden objects/properties stay redacted by policy | Done: `/workbench/objects`, `/workbench/objects/{rid}`, and `/workbench/objects/{rid}/graph` expose policy-gated list/detail/Cytoscape contexts with available Actions and recent activity; independent review findings on hidden root probing and hidden property activity leakage were fixed |
 | P5.2 Investigation workbench and named ObjectSet sharing | done | Users can visually compose, save, share, and reopen named ObjectSets for investigation and batch action | Done: `workbench_objectset` migration/model and APIs save, list, reopen, share, and batch-preview Actions from named ObjectSets; shared results evaluate under the current actor; owner-scoped keys avoid cross-actor enumeration |
-| P5.3 Alert queue, collaboration comments, and report export | todo | Investigation -> judgment -> action loop can be handled from queued alerts with collaboration evidence | Build workbench alert queue APIs, collaboration comments, and report export on top of alert subscriptions and saved investigations |
+| P5.3 Alert queue, collaboration comments, and report export | doing | Investigation -> judgment -> action loop can be handled from queued alerts with collaboration evidence | Build workbench alert queue APIs, collaboration comments, and report export on top of alert subscriptions and saved investigations |
 | P5.4 Action Console with embedded Copilot | todo | Users can launch controlled actions from the workbench, with Copilot constrained to ObjectSet/Action permissions | Start after alert/investigation context can feed Action Console |
 
 ## Working Rules
