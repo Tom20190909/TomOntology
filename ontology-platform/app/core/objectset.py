@@ -14,6 +14,7 @@ from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core import policy
+from app.core.provenance import public_object_provenance
 from app.core.tracing import tracer
 from app.models import LinkModel, ObjectModel, PropertyTypeModel
 from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
@@ -428,7 +429,7 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
                     properties=props,
                     links=_visible_links_of(db, it["rid"], actor),
                     security=security,
-                    provenance=it["provenance"],
+                    provenance=public_object_provenance(it["provenance"], actor),
                 )
             )
         span.set_attribute("objectset.result_count", len(visible))

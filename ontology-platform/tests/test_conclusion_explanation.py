@@ -78,3 +78,31 @@ def test_rule_conclusion_explanation_redacts_unauthorized_dependency_facts(monke
     assert body["has_hidden_dependencies"] is True
     assert body["dependency_facts"] == []
     assert "ri.asset" not in str(body)
+
+
+def test_rule_conclusion_object_reads_do_not_leak_hidden_dependency_provenance(monkeypatch) -> None:
+    finding_rid = _materialize_finding("access-risk.object.provenance.hidden.v1")
+    monkeypatch.setitem(
+        USERS,
+        "riley",
+        Actor(id="riley", roles=["risk-only"], clearance="secret", compartments=["project-x"]),
+    )
+    monkeypatch.setitem(policy.ROLE_OBJECT_GRANTS, "risk-only", {"RiskFinding"})
+
+    obj = client.get(f"/objects/{finding_rid}", headers={"X-Actor-Id": "riley"})
+    objectset = client.post(
+        "/objectsets/query",
+        json={
+            "base_type": "RiskFinding",
+            "pipeline": [{"op": "filter", "args": {"property": "status", "operator": "eq", "value": "open"}}],
+        },
+        headers={"X-Actor-Id": "riley"},
+    )
+
+    assert obj.status_code == 200
+    assert "dependency_facts" not in str(obj.json()["provenance"])
+    assert "ri.asset" not in str(obj.json())
+    returned = [item for item in objectset.json()["objects"] if item["rid"] == finding_rid]
+    assert len(returned) == 1
+    assert "dependency_facts" not in str(returned[0]["provenance"])
+    assert "ri.asset" not in str(returned[0])

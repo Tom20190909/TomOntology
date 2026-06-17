@@ -11,7 +11,12 @@ from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.audit import write_audit
 from app.core.objectset import _materialize, _property_classifications, _visible_derived_security, _visible_links_of
-from app.core.provenance import explain_derived_property, explain_materialized_property, explain_rule_conclusion
+from app.core.provenance import (
+    explain_derived_property,
+    explain_materialized_property,
+    explain_rule_conclusion,
+    public_object_provenance,
+)
 from app.db import get_db
 from app.ingest.csv_connector import pull_csv_source
 from app.ingest.jdbc_connector import pull_jdbc_source
@@ -281,7 +286,7 @@ def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
         properties=props,
         links=_visible_links_of(db, obj.rid, actor),
         security=_visible_derived_security(mat["security"], actor),
-        provenance=obj.provenance,
+        provenance=public_object_provenance(obj.provenance, actor),
     )
 
 

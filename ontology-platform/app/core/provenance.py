@@ -13,6 +13,28 @@ from app.models import EditLogModel, MappingSpecModel, ObjectModel, RawBatchMode
 from app.schemas import Actor
 
 
+def public_object_provenance(provenance: dict[str, Any], actor: Actor | None = None) -> dict[str, Any]:
+    if provenance.get("kind") != "rule_conclusion":
+        return provenance
+    _, has_hidden_dependencies = _visible_dependency_facts(provenance.get("dependency_facts", []), actor)
+    return {
+        key: value
+        for key, value in provenance.items()
+        if key
+        in {
+            "kind",
+            "rule_key",
+            "rule_version",
+            "person_rid",
+            "derived_property",
+            "derived_rule_version",
+            "risk_score",
+            "threshold",
+            "evaluated_at",
+        }
+    } | {"has_hidden_dependencies": has_hidden_dependencies}
+
+
 def explain_derived_property(
     db: Session,
     obj: ObjectModel,
