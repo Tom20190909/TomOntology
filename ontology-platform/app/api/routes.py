@@ -560,8 +560,28 @@ def reject_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Actio
 
 
 # ----------------------------------------------------------------- audit / edits
+REDACTED_RID = "[redacted-rid]"
+
+
+def _sanitize_rids_for_actor(db: Session, actor: Actor, value: Any) -> Any:
+    if isinstance(value, str):
+        if not value.startswith("ri."):
+            return value
+        obj = db.get(ObjectModel, value)
+        if obj is None or policy.can_see_object(actor, obj.type, obj.security or {}):
+            return value
+        return REDACTED_RID
+    if isinstance(value, list):
+        return [_sanitize_rids_for_actor(db, actor, item) for item in value]
+    if isinstance(value, dict):
+        return {key: _sanitize_rids_for_actor(db, actor, nested) for key, nested in value.items()}
+    return value
+
+
 @router.get("/audit")
-def list_audit(db: DbSession, limit: int = 50) -> list[dict]:
+def list_audit(db: DbSession, actor: CurrentActor, limit: int = 50) -> list[dict]:
+    if not policy.can_read_audit_logs(actor):
+        raise HTTPException(403, "audit log access requires audit role")
     rows = db.execute(select(AuditLogModel).order_by(AuditLogModel.id.desc()).limit(limit)).scalars().all()
     return [
         {
@@ -570,25 +590,27 @@ def list_audit(db: DbSession, limit: int = 50) -> list[dict]:
             "actor": r.actor,
             "action": r.action_key,
             "status": r.status,
-            "decision": r.decision,
-            "edits": r.edits,
+            "decision": _sanitize_rids_for_actor(db, actor, r.decision),
+            "edits": _sanitize_rids_for_actor(db, actor, r.edits),
         }
         for r in rows
     ]
 
 
 @router.get("/edits")
-def list_edits(db: DbSession, limit: int = 50) -> list[dict]:
+def list_edits(db: DbSession, actor: CurrentActor, limit: int = 50) -> list[dict]:
+    if not policy.can_read_audit_logs(actor):
+        raise HTTPException(403, "edit log access requires audit role")
     rows = db.execute(select(EditLogModel).order_by(EditLogModel.id.desc()).limit(limit)).scalars().all()
     return [
         {
             "id": r.id,
             "ts": r.ts.isoformat(),
             "op": r.op,
-            "target": r.target_rid,
+            "target": _sanitize_rids_for_actor(db, actor, r.target_rid),
             "actor": r.actor,
             "action": r.action_key,
-            "payload": r.payload,
+            "payload": _sanitize_rids_for_actor(db, actor, r.payload),
         }
         for r in rows
     ]

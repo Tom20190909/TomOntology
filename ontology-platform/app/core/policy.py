@@ -301,3 +301,7 @@ def can_perform_action(actor: Actor, action_key: str) -> bool:
         if "*" in grants or action_key in grants:
             return True
     return False
+
+
+def can_read_audit_logs(actor: Actor) -> bool:
+    return "admin" in actor.roles or "auditor" in actor.roles
