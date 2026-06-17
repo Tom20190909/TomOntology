@@ -60,7 +60,7 @@
 - Policy coverage gate is in `make check` and exercises permit+forbid cases for every current MVP object/property.
 - Phase 2.5 DoD status: closed for scaffold/integration-test level. Next step: wait for confirmation before Phase 3.
 
-## Current Milestone: Phase 3 - Action Plane and Controlled Writeback
+## Completed Milestone: Phase 3 - Action Plane and Controlled Writeback
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
@@ -78,6 +78,15 @@
 - IAM writeback updates durable grant state, records verified/failed attempts, appends immutable writeback audit evidence, and reconciles verified attempts for drift with immutable reconcile audit evidence.
 - Impact preview and execution status are available through backend APIs: `/actions/{key}/preview` and `/actions/executions/{audit_id}`.
 - Phase 3 DoD status: closed for backend scaffold/integration-test level. Object-page frontend trigger remains deferred to Phase 5 workbench unless pulled forward.
+
+## Current Milestone: Phase 4 - Derived Properties, Rules, and Alerts
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| P4.1 Derived Property framework | doing | Derived values have explicit dependency facts, rule/function version, evaluation time, high-water classification, and policy-safe explanation | Start with persisted derived provenance for `Person.riskScore` without changing public ObjectSet semantics |
+| P4.2 Rule Function and materialization strategy | todo | Rule functions can materialize new facts or conclusions after data changes with real-time or async strategy and audit/provenance | After P4.1, add a narrow access-risk rule conclusion for the MVP domain |
+| P4.3 Conclusion explanation chain | todo | A user can trace any risk/eligibility/status conclusion to allowed source facts, hidden-source placeholders, rule version, and time | Build explanation API around derived/rule provenance with policy redaction |
+| P4.4 Named ObjectSet alert subscription | todo | A named ObjectSet subscription detects new members and enqueues alerts without leaking unauthorized objects | Use high-risk access ObjectSet as the first subscription |
 
 ## Working Rules
 
