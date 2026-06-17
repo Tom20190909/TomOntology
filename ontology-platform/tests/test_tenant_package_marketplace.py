@@ -1,5 +1,7 @@
+from app.api.deps import USERS
 from app.db import SessionLocal
-from app.models import ObjectModel, TenantMembershipModel, TenantModel
+from app.models import ObjectModel, ObjectSearchProjectionModel, OutboxModel, TenantMembershipModel, TenantModel
+from app.projections.aggregate import aggregate_property_counts
 from tests.test_smoke import ALICE, BOB, client
 
 BOB_ACME = {"X-Actor-Id": "bob", "X-Tenant-Id": "acme"}
@@ -175,3 +177,51 @@ def test_uninstalled_package_blocks_legacy_catalog_tools_and_actions() -> None:
     assert workbench.json()["available_types"] == []
     assert "risk.mark_false_positive" not in {tool["key"] for tool in tools.json()["tools"]}
     assert action.status_code == 404
+
+
+def test_projection_aggregates_do_not_cross_tenant_boundary() -> None:
+    with SessionLocal() as db:
+        if db.get(TenantModel, "projection-gap") is None:
+            db.add(TenantModel(key="projection-gap", display_name="Projection Gap"))
+        if db.get(ObjectModel, "ri.riskfinding.projection_gap") is None:
+            db.add(
+                ObjectModel(
+                    rid="ri.riskfinding.projection_gap",
+                    tenant_key="projection-gap",
+                    type="RiskFinding",
+                    primary_key={"id": "projection-gap"},
+                    properties={"status": "tenant-leak"},
+                    security={"classification": "internal"},
+                )
+            )
+        outbox = OutboxModel(topic="test.projection", payload={})
+        db.add(outbox)
+        db.flush()
+        projection = db.get(ObjectSearchProjectionModel, "ri.riskfinding.projection_gap")
+        if projection is None:
+            db.add(
+                ObjectSearchProjectionModel(
+                    rid="ri.riskfinding.projection_gap",
+                    tenant_key="projection-gap",
+                    type="RiskFinding",
+                    primary_key={"id": "projection-gap"},
+                    properties={"status": "tenant-leak"},
+                    property_classifications={"status": "internal"},
+                    security_tokens=["classification:internal"],
+                    security_token_count=1,
+                    security={"classification": "internal"},
+                    deleted=False,
+                    projected_outbox_id=outbox.id,
+                )
+            )
+        db.commit()
+
+    with SessionLocal() as db:
+        aggregate = aggregate_property_counts(
+            db,
+            "RiskFinding",
+            "status",
+            USERS["bob"],
+        )
+
+    assert "tenant-leak" not in aggregate.buckets

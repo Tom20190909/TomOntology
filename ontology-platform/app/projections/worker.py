@@ -201,6 +201,7 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
         db.add(
             ObjectSearchProjectionModel(
                 rid=obj.rid,
+                tenant_key=obj.tenant_key,
                 type=obj.type,
                 primary_key=obj.primary_key,
                 properties=obj.properties,
@@ -214,6 +215,7 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
             )
         )
         return
+    projection.tenant_key = obj.tenant_key
     projection.type = obj.type
     projection.primary_key = obj.primary_key
     projection.properties = obj.properties
@@ -241,6 +243,12 @@ def _property_classifications(db: Session, obj: ObjectModel) -> dict[str, str]:
 
 
 def _project_link(db: Session, edge: dict[str, str | bool], outbox_id: int) -> None:
+    from_obj = db.get(ObjectModel, str(edge["from_rid"]))
+    to_obj = db.get(ObjectModel, str(edge["to_rid"]))
+    if from_obj is None or to_obj is None:
+        raise ValueError("graph projection link endpoint object not found")
+    if from_obj.tenant_key != to_obj.tenant_key:
+        raise ValueError("graph projection link endpoints cross tenant boundary")
     existing = (
         db.execute(
             select(GraphLinkProjectionModel).where(
@@ -255,6 +263,7 @@ def _project_link(db: Session, edge: dict[str, str | bool], outbox_id: int) -> N
     if existing is None:
         db.add(
             GraphLinkProjectionModel(
+                tenant_key=from_obj.tenant_key,
                 from_rid=str(edge["from_rid"]),
                 link_type=str(edge["link_type"]),
                 to_rid=str(edge["to_rid"]),
@@ -264,6 +273,7 @@ def _project_link(db: Session, edge: dict[str, str | bool], outbox_id: int) -> N
             )
         )
         return
+    existing.tenant_key = from_obj.tenant_key
     existing.deleted = bool(edge["deleted"])
     existing.projected_outbox_id = outbox_id
     existing.projected_at = dt.datetime.now(dt.UTC)

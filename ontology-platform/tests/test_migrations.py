@@ -71,9 +71,14 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert "idempotency_key" in approval_columns
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
+    assert "tenant_key" in object_projection_columns
     assert "property_classifications" in object_projection_columns
     assert "security_tokens" in object_projection_columns
     assert "security_token_count" in object_projection_columns
+    vector_projection_columns = {column["name"] for column in inspector.get_columns("ontology_vector_projection")}
+    assert "tenant_key" in vector_projection_columns
+    graph_projection_columns = {column["name"] for column in inspector.get_columns("graph_link_projection")}
+    assert "tenant_key" in graph_projection_columns
 
     edit_indexes = inspector.get_indexes("edit_log")
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
@@ -337,6 +342,9 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ix_ontology_vector_projection_projected_outbox_id" in rendered
     assert "ALTER TABLE ontology_vector_projection ENABLE ROW LEVEL SECURITY" in rendered
     assert "CREATE POLICY ontology_vector_projection_visibility" in rendered
+    assert "ix_object_search_projection_tenant_type" in rendered
+    assert "ix_ontology_vector_projection_tenant_type" in rendered
+    assert "ix_graph_link_projection_tenant_type" in rendered
     assert "ALTER TABLE approval_request ADD COLUMN idempotency_key" in rendered
     assert "uq_approval_request_pending_idempotency_key" in rendered
 

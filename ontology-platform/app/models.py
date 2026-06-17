@@ -506,11 +506,13 @@ class ProjectionCheckpointModel(Base):
 class ObjectSearchProjectionModel(Base):
     __tablename__ = "object_search_projection"
     __table_args__ = (
+        Index("ix_object_search_projection_tenant_type", "tenant_key", "type"),
         Index("ix_object_search_projection_type", "type"),
         Index("ix_object_search_projection_projected_outbox_id", "projected_outbox_id"),
     )
 
     rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False, default="default")
     type: Mapped[str] = mapped_column(String(128))
     primary_key: Mapped[dict] = mapped_column(JSON, default=dict)
     properties: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -526,11 +528,13 @@ class ObjectSearchProjectionModel(Base):
 class OntologyVectorProjectionModel(Base):
     __tablename__ = "ontology_vector_projection"
     __table_args__ = (
+        Index("ix_ontology_vector_projection_tenant_type", "tenant_key", "type"),
         Index("ix_ontology_vector_projection_type", "type"),
         Index("ix_ontology_vector_projection_projected_outbox_id", "projected_outbox_id"),
     )
 
     rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), primary_key=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False, default="default")
     type: Mapped[str] = mapped_column(String(128), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list] = mapped_column(JSON, default=list)
@@ -550,12 +554,14 @@ class GraphLinkProjectionModel(Base):
     __tablename__ = "graph_link_projection"
     __table_args__ = (
         UniqueConstraint("from_rid", "link_type", "to_rid", name="uq_graph_link_projection_edge"),
+        Index("ix_graph_link_projection_tenant_type", "tenant_key", "link_type"),
         Index("ix_graph_link_projection_from_rid", "from_rid"),
         Index("ix_graph_link_projection_to_rid", "to_rid"),
         Index("ix_graph_link_projection_type", "link_type"),
     )
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False, default="default")
     from_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
     link_type: Mapped[str] = mapped_column(String(128), nullable=False)
     to_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)

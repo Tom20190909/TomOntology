@@ -83,6 +83,7 @@ def project_object_context(db: Session, rid: str, outbox_id: int) -> None:
     security_token_fields = policy.opensearch_document_security_tokens(obj.security or {})
     projection = db.get(OntologyVectorProjectionModel, rid)
     values = {
+        "tenant_key": obj.tenant_key,
         "type": obj.type,
         "text": text,
         "embedding": embedding_for_text(text),
@@ -195,6 +196,7 @@ def search_contexts(
 
     where_clauses: list[Any] = [
         OntologyVectorProjectionModel.deleted.is_(False),
+        OntologyVectorProjectionModel.tenant_key == actor.tenant_id,
         ObjectModel.type.in_(visible_types),
     ]
     if visibility_clause is not True:

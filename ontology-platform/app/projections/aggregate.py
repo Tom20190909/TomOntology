@@ -60,6 +60,8 @@ def _ontology_property_classification(db: Session, object_type: str, property_ke
 
 
 def _projection_visibility_clauses(db: Session, object_type: str, actor: Actor) -> list[Any] | bool:
+    if not policy.tenant_can_use_object_type(db, actor, object_type):
+        return False
     predicate = policy.object_visibility_predicate(actor, object_type)
     if not predicate.allowed:
         return False
@@ -68,6 +70,7 @@ def _projection_visibility_clauses(db: Session, object_type: str, actor: Actor) 
         level for level, rank in policy.CLASSIFICATION_RANK.items() if rank <= predicate.max_classification_rank
     ]
     clauses: list[Any] = [
+        ObjectSearchProjectionModel.tenant_key == actor.tenant_id,
         ObjectSearchProjectionModel.type == object_type,
         ObjectSearchProjectionModel.deleted.is_(False),
         func.coalesce(ObjectSearchProjectionModel.security["classification"].as_string(), "internal").in_(
