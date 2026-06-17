@@ -76,6 +76,31 @@ def _can_see_dependency_fact(actor: Actor, fact: dict[str, Any]) -> bool:
     )
 
 
+def explain_rule_conclusion(db: Session, obj: ObjectModel, actor: Actor) -> dict[str, Any] | None:
+    provenance = obj.provenance or {}
+    if provenance.get("kind") != "rule_conclusion":
+        return None
+    visible_facts, has_hidden_dependencies = _visible_dependency_facts(
+        provenance.get("dependency_facts", []),
+        actor,
+    )
+    return {
+        "rid": obj.rid,
+        "type": obj.type,
+        "kind": "rule_conclusion",
+        "rule": {"key": provenance.get("rule_key"), "version": provenance.get("rule_version")},
+        "derived_input": {
+            "property": provenance.get("derived_property"),
+            "rule_version": provenance.get("derived_rule_version"),
+            "risk_score": provenance.get("risk_score"),
+            "threshold": provenance.get("threshold"),
+        },
+        "evaluated_at": provenance.get("evaluated_at"),
+        "dependency_facts": visible_facts,
+        "has_hidden_dependencies": has_hidden_dependencies,
+    }
+
+
 def explain_materialized_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
     if property_key not in obj.properties:
         return None

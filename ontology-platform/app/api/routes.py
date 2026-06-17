@@ -11,7 +11,7 @@ from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.audit import write_audit
 from app.core.objectset import _materialize, _property_classifications, _visible_derived_security, _visible_links_of
-from app.core.provenance import explain_derived_property, explain_materialized_property
+from app.core.provenance import explain_derived_property, explain_materialized_property, explain_rule_conclusion
 from app.db import get_db
 from app.ingest.csv_connector import pull_csv_source
 from app.ingest.jdbc_connector import pull_jdbc_source
@@ -328,6 +328,21 @@ def get_property_provenance(
     if explanation is None:
         raise HTTPException(404, "property provenance not found")
     return PropertyProvenanceOut(**explanation)
+
+
+@router.get("/objects/{rid}/explanation")
+def get_object_explanation(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    policy.install_database_policy_context(db, actor)
+    obj = db.get(ObjectModel, rid)
+    if not obj or obj.deleted:
+        raise HTTPException(404, "object not found")
+    security = obj.security or {"classification": "internal"}
+    if not policy.can_see_object(actor, obj.type, security):
+        raise HTTPException(403, "not authorized for this object")
+    explanation = explain_rule_conclusion(db, obj, actor)
+    if explanation is None:
+        raise HTTPException(404, "object explanation not found")
+    return explanation
 
 
 # ----------------------------------------------------------------- actions
