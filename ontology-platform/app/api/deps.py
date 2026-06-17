@@ -4,8 +4,14 @@ an in-memory user directory from the X-Actor-Id header so policy is demonstrable
 
 from __future__ import annotations
 
-from fastapi import Header
+from typing import Annotated
 
+from fastapi import Depends, Header, HTTPException
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import get_db
+from app.models import TenantMembershipModel
 from app.schemas import Actor
 
 USERS: dict[str, Actor] = {
@@ -16,6 +22,16 @@ USERS: dict[str, Actor] = {
 }
 
 
-def current_actor(x_actor_id: str = Header(default="alice"), x_tenant_id: str = Header(default="default")) -> Actor:
+def current_actor(
+    db: Annotated[Session, Depends(get_db)],
+    x_actor_id: str = Header(default="alice"),
+    x_tenant_id: str = Header(default="default"),
+) -> Actor:
     actor = USERS.get(x_actor_id, Actor(id=x_actor_id, roles=[], clearance="public"))
-    return actor.model_copy(update={"tenant_id": x_tenant_id})
+    membership = db.get(TenantMembershipModel, {"tenant_key": x_tenant_id, "actor_id": actor.id})
+    if membership is None:
+        if settings.app_env != "production" and x_tenant_id == "default" and x_actor_id in USERS:
+            return actor.model_copy(update={"tenant_id": x_tenant_id})
+        raise HTTPException(403, "actor is not a member of tenant")
+    roles = [str(role) for role in membership.roles]
+    return actor.model_copy(update={"tenant_id": x_tenant_id, "roles": roles})

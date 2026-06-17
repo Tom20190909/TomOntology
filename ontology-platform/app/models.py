@@ -146,6 +146,19 @@ class TenantPackageInstallModel(Base):
     installed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class TenantMembershipModel(Base):
+    __tablename__ = "tenant_membership"
+    __table_args__ = (
+        Index("ix_tenant_membership_actor", "actor_id"),
+        CheckConstraint("json_array_length(roles) > 0", name="ck_tenant_membership_roles_nonempty"),
+    )
+
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    roles: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class PolicyBindingModel(Base):
     __tablename__ = "policy_binding"
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)

@@ -18,6 +18,7 @@ from app.models import (
     ObjectTypeModel,
     OntologyPackageModel,
     PropertyTypeModel,
+    TenantMembershipModel,
     TenantModel,
     TenantPackageInstallModel,
 )
@@ -183,6 +184,13 @@ AGENT_TOOL_BINDINGS: list[tuple[str, str, str, str, str, str]] = [
     ),
 ]
 
+DEFAULT_TENANT_MEMBERS: dict[str, list[str]] = {
+    "alice": ["security-analyst"],
+    "bob": ["security-admin", "admin"],
+    "carol": ["auditor"],
+    "dave": ["admin"],
+}
+
 
 def seed(db: Session) -> None:
     if db.get(TenantModel, "default") is None:
@@ -214,6 +222,10 @@ def seed(db: Session) -> None:
             )
         )
         db.flush()
+    for actor_id, roles in DEFAULT_TENANT_MEMBERS.items():
+        if db.get(TenantMembershipModel, {"tenant_key": "default", "actor_id": actor_id}) is None:
+            db.add(TenantMembershipModel(tenant_key="default", actor_id=actor_id, roles=roles))
+    db.flush()
 
     for key, name, defn in OBJECT_TYPES:
         if db.get(ObjectTypeModel, key) is None:

@@ -1,8 +1,21 @@
 from app.db import SessionLocal
-from app.models import ObjectModel, TenantModel
+from app.models import ObjectModel, TenantMembershipModel, TenantModel
 from tests.test_smoke import ALICE, BOB, client
 
 BOB_ACME = {"X-Actor-Id": "bob", "X-Tenant-Id": "acme"}
+
+
+def _ensure_tenant_membership(tenant_key: str, actor_id: str = "bob") -> None:
+    with SessionLocal() as db:
+        if db.get(TenantMembershipModel, {"tenant_key": tenant_key, "actor_id": actor_id}) is None:
+            db.add(
+                TenantMembershipModel(
+                    tenant_key=tenant_key,
+                    actor_id=actor_id,
+                    roles=["security-admin", "admin"],
+                )
+            )
+            db.commit()
 
 
 def test_tenant_package_install_is_scoped_to_current_tenant() -> None:
@@ -10,6 +23,7 @@ def test_tenant_package_install_is_scoped_to_current_tenant() -> None:
         if db.get(TenantModel, "acme") is None:
             db.add(TenantModel(key="acme", display_name="Acme"))
             db.commit()
+    _ensure_tenant_membership("acme")
 
     package_catalog = client.get("/platform/packages", headers=BOB)
     installed = client.post(
@@ -42,11 +56,26 @@ def test_tenant_package_install_requires_tenant_admin() -> None:
     assert response.status_code == 403
 
 
+def test_tenant_header_requires_actor_membership() -> None:
+    with SessionLocal() as db:
+        if db.get(TenantModel, "spoofed") is None:
+            db.add(TenantModel(key="spoofed", display_name="Spoofed"))
+            db.commit()
+
+    response = client.get(
+        "/platform/tenants/spoofed/packages",
+        headers={"X-Actor-Id": "bob", "X-Tenant-Id": "spoofed"},
+    )
+
+    assert response.status_code == 403
+
+
 def test_tenant_ontology_catalog_only_exposes_installed_packages() -> None:
     with SessionLocal() as db:
         if db.get(TenantModel, "catalog-acme") is None:
             db.add(TenantModel(key="catalog-acme", display_name="Catalog Acme"))
             db.commit()
+    _ensure_tenant_membership("catalog-acme")
     bob_catalog_acme = {"X-Actor-Id": "bob", "X-Tenant-Id": "catalog-acme"}
 
     install = client.post(
@@ -73,6 +102,7 @@ def test_objectsets_and_object_detail_are_scoped_to_actor_tenant() -> None:
         if db.get(TenantModel, "data-acme") is None:
             db.add(TenantModel(key="data-acme", display_name="Data Acme"))
             db.commit()
+    _ensure_tenant_membership("data-acme")
     bob_data_acme = {"X-Actor-Id": "bob", "X-Tenant-Id": "data-acme"}
 
     install = client.post(
@@ -101,6 +131,14 @@ def test_uninstalled_package_blocks_legacy_catalog_tools_and_actions() -> None:
     with SessionLocal() as db:
         if db.get(TenantModel, "package-gap") is None:
             db.add(TenantModel(key="package-gap", display_name="Package Gap"))
+        if db.get(TenantMembershipModel, {"tenant_key": "package-gap", "actor_id": "bob"}) is None:
+            db.add(
+                TenantMembershipModel(
+                    tenant_key="package-gap",
+                    actor_id="bob",
+                    roles=["security-admin", "admin"],
+                )
+            )
         if db.get(ObjectModel, "ri.riskfinding.package_gap") is None:
             db.add(
                 ObjectModel(
