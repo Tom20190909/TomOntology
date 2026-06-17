@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core import edit_engine, policy
 from app.core.audit import write_audit
 from app.core.tracing import tracer
-from app.models import ActionTypeModel, ObjectModel
+from app.models import ActionTypeModel, ApprovalRequestModel, ObjectModel
 from app.ontology.functions import ACTION_FUNCTIONS
 from app.schemas import ActionInvoke, ActionResult, Actor
 
@@ -115,21 +115,38 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
             )
 
         if needs_approval and not req.approve:
+            approval = ApprovalRequestModel(
+                action_key=action_key,
+                requested_by=actor.id,
+                request_input=req.input,
+                purpose=req.purpose,
+                simulation=sim,
+                status="pending",
+            )
+            db.add(approval)
+            db.flush()
             audit = write_audit(
                 db,
                 actor=actor.id,
                 action_key=action_key,
                 purpose=req.purpose,
-                decision={"allowed": True, "needs_approval": True, "function": function_trace},
+                decision={
+                    "allowed": True,
+                    "needs_approval": True,
+                    "function": function_trace,
+                    "approval_id": approval.id,
+                },
                 edits=[],
                 simulation=sim,
                 status="pending_approval",
             )
+            approval.audit_id = audit.id
             db.commit()
             return ActionResult(
                 status="pending_approval",
                 simulation=sim,
                 audit_id=audit.id,
+                approval_id=approval.id,
                 reason="target classification requires approval; re-invoke with approve=true",
             )
 

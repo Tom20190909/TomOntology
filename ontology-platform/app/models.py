@@ -300,6 +300,27 @@ class AuditLogModel(Base):
     row_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class ApprovalRequestModel(Base):
+    __tablename__ = "approval_request"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_approval_request_status"),
+        Index("ix_approval_request_status_created_at", "status", "created_at"),
+        Index("ix_approval_request_action_key", "action_key"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    action_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    requested_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_input: Mapped[dict] = mapped_column(JSON, default=dict)
+    purpose: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    simulation: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    audit_id: Mapped[int | None] = mapped_column(ForeignKey("audit_log.id"), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    decided_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    decided_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class OutboxModel(Base):
     __tablename__ = "outbox"
     __table_args__ = (Index("ix_outbox_published_id", "published", "id"),)

@@ -198,3 +198,4 @@ class ActionResult(BaseModel):
     simulation: dict[str, Any] = {}
     reason: str | None = None
     audit_id: int | None = None
+    approval_id: int | None = None
