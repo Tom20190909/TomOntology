@@ -79,6 +79,15 @@ def test_opensearch_document_security_tokens_support_subset_filtering() -> None:
     }
 
 
+def test_opensearch_document_security_tokens_fail_closed_for_malformed_compartments() -> None:
+    try:
+        policy.opensearch_document_security_tokens({"classification": "secret", "compartments": "project-x"})
+    except ValueError as exc:
+        assert str(exc) == "security compartments must be a list"
+    else:
+        raise AssertionError("malformed compartment markings must not be indexed as unrestricted documents")
+
+
 def test_policy_context_sets_postgres_rls_gucs() -> None:
     bind = Mock()
     bind.dialect.name = "postgresql"

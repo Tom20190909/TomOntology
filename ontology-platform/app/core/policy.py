@@ -198,9 +198,10 @@ def object_visibility_predicate(actor: Actor, object_type: str | None = None) ->
 def opensearch_document_security_tokens(security: dict) -> dict[str, Any]:
     classification = str(security.get("classification", "internal"))
     raw_compartments = security.get("compartments", [])
-    compartments = raw_compartments if isinstance(raw_compartments, list) else []
+    if not isinstance(raw_compartments, list):
+        raise ValueError("security compartments must be a list")
     tokens = [f"classification:{classification}"]
-    tokens.extend(f"compartment:{compartment}" for compartment in sorted({str(item) for item in compartments}))
+    tokens.extend(f"compartment:{compartment}" for compartment in sorted({str(item) for item in raw_compartments}))
     return {"security_tokens": tokens, "security_token_count": len(tokens)}
 
 
