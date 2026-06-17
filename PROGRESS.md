@@ -105,7 +105,16 @@
 | P4.5.1 AgentToolBinding registry | done | Function/Action bindings expose typed tools with autonomy tier and risk tier; tool list is constrained by actor permissions | Done: `agent_tool_binding` metamodel/migration, MVP Action bindings, and `/ai/tools` permission-gated listing |
 | P4.5.2 Ontology RAG projection and retrieval | done | Retrieval returns typed object context with schema, source/provenance, classification, and no unauthorized objects | Done: `ontology_vector_projection` is maintained from outbox, `/ai/rag/search` uses policy-gated recall plus ObjectSet refinement, and returned contexts include visible text, schema, source, security, and redacted object payloads |
 | P4.5.3 T0 read-only Copilot and T1 drafted actions | done | Agent reads only through ObjectSet/RAG, drafts actions through Action preview/approval, and does not apply Edits directly | Done: `/ai/agent/invoke` supports T0 policy-gated RAG and T1 Action preview-to-approval drafts with `is_agent` audit records and no direct Edit application |
-| P4.5.4 Offline Eval gate | doing | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Add executable eval suite and `make check` coverage |
+| P4.5.4 Offline Eval gate | done | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Done: `run_offline_eval` reports tool-permission accuracy, unauthorized RAG blocking, T0 action blocking, and T1 draft no-apply prevention; `make check` gates it |
+
+## Phase 4.5 DoD Review
+
+- `AgentToolBinding` is persisted through Alembic and `/ai/tools` lists only actor-permitted, explicitly bound tools with autonomy and risk tiers.
+- Ontology RAG projection is maintained from outbox; `/ai/rag/search` performs policy-gated recall, ObjectSet refinement, and returns visible text, schema, source, security, and redacted object payloads.
+- `/ai/agent/invoke` implements T0 read-only RAG and T1 Action preview-to-approval drafts; T0 cannot draft actions and T1 does not apply Edits directly.
+- Agent steps and Action previews can be audited with `is_agent=true`; T1 drafts create pending approvals for human execution through the Action path.
+- Offline eval is executable and part of `make check`, covering tool accuracy, unauthorized access attempts, and mis-action prevention.
+- Phase 4.5 DoD status: pending independent security review before closure.
 
 ## Working Rules
 
