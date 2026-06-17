@@ -491,6 +491,33 @@ def invoke_ai_agent(req: AgentInvokeRequest, db: DbSession, actor: CurrentActor)
 
 
 # ----------------------------------------------------------------- single object
+def _visible_object_model(db: Session, rid: str, actor: Actor, unauthorized_status: int = 403) -> ObjectModel:
+    policy.install_database_policy_context(db, actor)
+    if unauthorized_status != 404:
+        tenant_scoped_rid = db.execute(
+            select(ObjectModel.rid)
+            .where(
+                ObjectModel.rid == rid,
+                ObjectModel.tenant_key == actor.tenant_id,
+                ObjectModel.deleted.is_(False),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if tenant_scoped_rid is None:
+            raise HTTPException(404, "object not found")
+
+    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
+        raise HTTPException(unauthorized_status, "not authorized for this object")
+    visibility_filter: Any = visibility_clause
+    obj = db.execute(
+        select(ObjectModel).where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter).limit(1)
+    ).scalar_one_or_none()
+    if obj is None:
+        raise HTTPException(unauthorized_status, "not authorized for this object")
+    return obj
+
+
 def _object_out_from_model(db: Session, obj: ObjectModel, actor: Actor) -> ObjectOut:
     mat = _materialize(db, obj)
     prop_classes = _property_classifications(db, obj.type)
@@ -514,33 +541,11 @@ def _object_out_from_model(db: Session, obj: ObjectModel, actor: Actor) -> Objec
 
 @router.get("/objects/{rid}", response_model=ObjectOut)
 def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
-    policy.install_database_policy_context(db, actor)
-    obj = db.get(ObjectModel, rid)
-    if not obj or obj.deleted:
-        raise HTTPException(404, "object not found")
-    mat = _materialize(db, obj)
-    sec = mat["security"]
-    eff = {
-        "classification": sec.get("effective_classification", sec.get("classification", "internal")),
-        "compartments": sec.get("compartments", []),
-    }
-    if not policy.can_see_object(actor, obj.type, eff):
-        raise HTTPException(403, "not authorized for this object")
-    return _object_out_from_model(db, obj, actor)
+    return _object_out_from_model(db, _visible_object_model(db, rid, actor), actor)
 
 
 def _visible_workbench_object(db: Session, rid: str, actor: Actor) -> ObjectOut:
-    policy.install_database_policy_context(db, actor)
-    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
-    if visibility_clause is False:
-        raise HTTPException(404, "object not found")
-    visibility_filter: Any = visibility_clause
-    obj = db.execute(
-        select(ObjectModel).where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter).limit(1)
-    ).scalar_one_or_none()
-    if obj is None:
-        raise HTTPException(404, "object not found")
-    return _object_out_from_model(db, obj, actor)
+    return _object_out_from_model(db, _visible_object_model(db, rid, actor, unauthorized_status=404), actor)
 
 
 def _visible_object_or_none(db: Session, rid: str, actor: Actor) -> ObjectOut | None:
@@ -1106,18 +1111,8 @@ def get_property_provenance(
     db: DbSession,
     actor: CurrentActor,
 ) -> PropertyProvenanceOut:
-    policy.install_database_policy_context(db, actor)
-    obj = db.get(ObjectModel, rid)
-    if not obj or obj.deleted:
-        raise HTTPException(404, "object not found")
+    obj = _visible_object_model(db, rid, actor)
     mat = _materialize(db, obj)
-    sec = mat["security"]
-    eff = {
-        "classification": sec.get("effective_classification", sec.get("classification", "internal")),
-        "compartments": sec.get("compartments", []),
-    }
-    if not policy.can_see_object(actor, obj.type, eff):
-        raise HTTPException(403, "not authorized for this object")
     prop_classes = _property_classifications(db, obj.type)
     prop_classes.update(mat["security"].get("derived_classifications", {}))
     derived_markings = mat["security"].get("derived_markings", {})
@@ -1146,13 +1141,7 @@ def get_property_provenance(
 
 @router.get("/objects/{rid}/explanation")
 def get_object_explanation(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
-    policy.install_database_policy_context(db, actor)
-    obj = db.get(ObjectModel, rid)
-    if not obj or obj.deleted:
-        raise HTTPException(404, "object not found")
-    security = obj.security or {"classification": "internal"}
-    if not policy.can_see_object(actor, obj.type, security):
-        raise HTTPException(403, "not authorized for this object")
+    obj = _visible_object_model(db, rid, actor)
     explanation = explain_rule_conclusion(db, obj, actor)
     if explanation is None:
         raise HTTPException(404, "object explanation not found")

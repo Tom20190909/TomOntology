@@ -10,6 +10,7 @@ def test_policy_builds_visibility_predicate_for_permitted_actor() -> None:
     predicate = policy.object_visibility_predicate(USERS["alice"], "Asset")
 
     assert predicate.allowed is True
+    assert predicate.tenant_key == "default"
     assert predicate.max_classification_rank == policy.CLASSIFICATION_RANK["internal"]
     assert predicate.compartments == set()
     assert predicate.object_types == {"Asset"}
@@ -47,6 +48,7 @@ def test_opensearch_token_filter_intersects_markings_and_grants() -> None:
     token_filter = policy.opensearch_token_filter(USERS["bob"], "Asset")
 
     assert {"term": {"deleted": False}} in token_filter["bool"]["filter"]
+    assert {"term": {"tenant_key": "default"}} in token_filter["bool"]["filter"]
     assert {"terms": {"type": ["Asset"]}} in token_filter["bool"]["filter"]
     assert {
         "terms_set": {
@@ -96,13 +98,15 @@ def test_policy_context_sets_postgres_rls_gucs() -> None:
 
     policy.install_database_policy_context(db, USERS["bob"])
 
-    assert db.execute.call_count == 3
+    assert db.execute.call_count == 4
     first_params = db.execute.call_args_list[0].args[1]
     second_params = db.execute.call_args_list[1].args[1]
     third_params = db.execute.call_args_list[2].args[1]
-    assert first_params == {"clearance": str(policy.CLASSIFICATION_RANK["secret"])}
-    assert second_params == {"compartments": '["project-x"]'}
-    assert third_params == {"object_types": '["*"]'}
+    fourth_params = db.execute.call_args_list[3].args[1]
+    assert first_params == {"tenant_key": "default"}
+    assert second_params == {"clearance": str(policy.CLASSIFICATION_RANK["secret"])}
+    assert third_params == {"compartments": '["project-x"]'}
+    assert fourth_params == {"object_types": '["*"]'}
 
 
 def test_policy_context_is_noop_for_sqlite() -> None:

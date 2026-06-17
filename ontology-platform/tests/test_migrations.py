@@ -61,7 +61,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
-    assert {"valid_time", "system_time"} <= obj_columns
+    assert {"tenant_key", "valid_time", "system_time"} <= obj_columns
 
     audit_columns = {column["name"] for column in inspector.get_columns("audit_log")}
     assert {"prev_hash", "row_hash"} <= audit_columns
@@ -297,6 +297,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE UNIQUE INDEX uq_edit_log_idempotency_key" in rendered
     assert "ALTER TABLE obj ENABLE ROW LEVEL SECURITY" in rendered
     assert "current_setting('app.clearance', true)" in rendered
+    assert "current_setting('app.tenant_key', true)" in rendered
+    assert "CREATE INDEX ix_obj_tenant_type ON obj (tenant_key, type)" in rendered
     assert "REVOKE UPDATE, DELETE ON audit_log FROM PUBLIC" in rendered
     assert "CREATE TRIGGER audit_log_no_update_delete" in rendered
     assert "CREATE TABLE source_registry" in rendered

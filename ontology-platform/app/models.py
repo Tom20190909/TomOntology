@@ -279,7 +279,10 @@ class EntityResolutionCandidateModel(Base):
 # ---------------------------------------------------------------- instances
 class ObjectModel(Base):
     __tablename__ = "obj"
+    __table_args__ = (Index("ix_obj_tenant_type", "tenant_key", "type"),)
+
     rid: Mapped[str] = mapped_column(String(128), primary_key=True, default=_uuid)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False, default="default")
     type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), index=True)
     primary_key: Mapped[dict] = mapped_column(JSON, default=dict)
     properties: Mapped[dict] = mapped_column(JSON, default=dict)

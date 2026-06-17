@@ -55,6 +55,7 @@ class ObjectVisibilityPredicate:
     """Query-time visibility envelope for ObjectSet evaluation."""
 
     allowed: bool
+    tenant_key: str
     max_classification_rank: int
     compartments: set[str]
     object_types: set[str] | None = None
@@ -67,7 +68,8 @@ class ObjectVisibilityPredicate:
 
         visible_levels = [level for level, rank in CLASSIFICATION_RANK.items() if rank <= self.max_classification_rank]
         clauses: list[Any] = [
-            func.coalesce(ObjectModel.security["classification"].as_string(), "internal").in_(visible_levels)
+            ObjectModel.tenant_key == self.tenant_key,
+            func.coalesce(ObjectModel.security["classification"].as_string(), "internal").in_(visible_levels),
         ]
         if self.object_types is not None:
             clauses.append(ObjectModel.type.in_(self.object_types))
@@ -135,14 +137,20 @@ def _database_object_type_grants(actor: Actor) -> list[str]:
     return sorted(granted_types)
 
 
-VisibilityDecisionCacheKey = tuple[tuple[str, ...], str, tuple[str, ...], str | None]
+VisibilityDecisionCacheKey = tuple[str, tuple[str, ...], str, tuple[str, ...], str | None]
 _VISIBILITY_DECISION_CACHE: dict[VisibilityDecisionCacheKey, ObjectVisibilityPredicate] = {}
 _VISIBILITY_CACHE_HITS = 0
 _VISIBILITY_CACHE_MISSES = 0
 
 
 def _visibility_cache_key(actor: Actor, object_type: str | None) -> VisibilityDecisionCacheKey:
-    return (tuple(sorted(actor.roles)), actor.clearance, tuple(sorted(actor.compartments)), object_type)
+    return (
+        actor.tenant_id,
+        tuple(sorted(actor.roles)),
+        actor.clearance,
+        tuple(sorted(actor.compartments)),
+        object_type,
+    )
 
 
 def reset_policy_decision_cache() -> None:
@@ -184,6 +192,7 @@ def object_visibility_predicate(actor: Actor, object_type: str | None = None) ->
                 span.set_attribute("policy.allowed", False)
                 predicate = ObjectVisibilityPredicate(
                     allowed=False,
+                    tenant_key=actor.tenant_id,
                     max_classification_rank=_rank(actor.clearance),
                     compartments=set(actor.compartments),
                     object_types=object_types,
@@ -196,6 +205,7 @@ def object_visibility_predicate(actor: Actor, object_type: str | None = None) ->
         span.set_attribute("policy.allowed", True)
         predicate = ObjectVisibilityPredicate(
             allowed=True,
+            tenant_key=actor.tenant_id,
             max_classification_rank=_rank(actor.clearance),
             compartments=set(actor.compartments),
             object_types=object_types,
@@ -227,6 +237,7 @@ def opensearch_token_filter(actor: Actor, object_type: str | None = None) -> dic
     allowed_tokens.extend(f"compartment:{compartment}" for compartment in sorted(predicate.compartments))
     filters: list[dict[str, Any]] = [
         {"term": {"deleted": False}},
+        {"term": {"tenant_key": predicate.tenant_key}},
         {
             "terms_set": {
                 "security_tokens": {
@@ -259,6 +270,7 @@ def install_database_policy_context(db: Session, actor: Actor) -> None:
     """Inject actor markings for PostgreSQL RLS policies."""
     if db.get_bind().dialect.name != "postgresql":
         return
+    db.execute(text("SET LOCAL app.tenant_key = :tenant_key"), {"tenant_key": actor.tenant_id})
     db.execute(text("SET LOCAL app.clearance = :clearance"), {"clearance": str(_rank(actor.clearance))})
     db.execute(
         text("SET LOCAL app.compartments = :compartments"),

@@ -65,3 +65,27 @@ def test_tenant_ontology_catalog_only_exposes_installed_packages() -> None:
     assert {"Person", "Asset", "RiskFinding"} <= {item["key"] for item in default_types.json()["object_types"]}
     assert "asset.revoke_access" in {item["key"] for item in default_actions.json()["action_types"]}
     assert acme_types.json()["object_types"] == []
+
+
+def test_objectsets_and_object_detail_are_scoped_to_actor_tenant() -> None:
+    with SessionLocal() as db:
+        if db.get(TenantModel, "data-acme") is None:
+            db.add(TenantModel(key="data-acme", display_name="Data Acme"))
+            db.commit()
+    bob_data_acme = {"X-Actor-Id": "bob", "X-Tenant-Id": "data-acme"}
+
+    default_people = client.post("/objectsets/query", json={"base_type": "Person", "pipeline": []}, headers=BOB)
+    acme_people = client.post("/objectsets/query", json={"base_type": "Person", "pipeline": []}, headers=bob_data_acme)
+    acme_direct = client.get("/objects/ri.person.zhangwei", headers=bob_data_acme)
+    acme_action = client.post(
+        "/actions/risk.mark_false_positive/invoke",
+        json={"input": {"finding_rid": "ri.riskfinding.rf1"}},
+        headers=bob_data_acme,
+    )
+
+    assert default_people.status_code == 200
+    assert acme_people.status_code == 200
+    assert {item["rid"] for item in default_people.json()["objects"]} >= {"ri.person.zhangwei"}
+    assert acme_people.json()["objects"] == []
+    assert acme_direct.status_code == 404
+    assert acme_action.json()["status"] == "denied"

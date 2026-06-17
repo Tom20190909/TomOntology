@@ -188,6 +188,7 @@ def apply(
     edits: list[Edit],
     *,
     actor: str,
+    tenant_key: str = "default",
     action_key: str | None = None,
     idempotency_key: str | None = None,
 ) -> list[dict]:
@@ -207,6 +208,7 @@ def apply(
                 db.add(
                     ObjectModel(
                         rid=e.rid,
+                        tenant_key=tenant_key,
                         type=e.type,
                         primary_key=e.primary_key,
                         properties=e.properties,

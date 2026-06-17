@@ -81,7 +81,9 @@ def _unauthorized_rids(db: Session, actor: Actor, rids: set[str]) -> list[str]:
     unauthorized: list[str] = []
     for rid in sorted(rids):
         obj = db.get(ObjectModel, rid)
-        if obj is not None and not policy.can_see_object(actor, obj.type, obj.security or {}):
+        if obj is not None and (
+            obj.tenant_key != actor.tenant_id or not policy.can_see_object(actor, obj.type, obj.security or {})
+        ):
             unauthorized.append(rid)
     return unauthorized
 
@@ -173,6 +175,30 @@ def invoke(
         if fn is None:
             return ActionResult(status="denied", reason=f"no function bound to {action_key}")
         function_trace = _function_trace(action)
+        input_unauthorized = _unauthorized_rids(db, actor, _rids_in_value(req.input))
+        if input_unauthorized:
+            audit = write_audit(
+                db,
+                actor=actor.id,
+                action_key=action_key,
+                purpose=req.purpose,
+                decision={
+                    "allowed": False,
+                    "reason": "actor is not authorized for action target",
+                    "function": function_trace,
+                    "target_rids": input_unauthorized,
+                },
+                edits=[],
+                simulation={},
+                status="denied",
+                is_agent=is_agent,
+            )
+            db.commit()
+            return ActionResult(
+                status="denied",
+                reason="actor is not authorized for action target",
+                audit_id=audit.id,
+            )
         try:
             proposed = fn(db, actor, req.input)
         except ValueError as exc:
@@ -349,6 +375,7 @@ def invoke(
                 db,
                 proposed,
                 actor=actor.id,
+                tenant_key=actor.tenant_id,
                 action_key=action_key,
                 idempotency_key=idempotency_key,
             )
