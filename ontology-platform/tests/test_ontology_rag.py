@@ -5,7 +5,7 @@ import json
 from app.core import edit_engine
 from app.core import edits as E
 from app.db import SessionLocal
-from app.models import ObjectModel, OntologyVectorProjectionModel
+from app.models import AuditLogModel, ObjectModel, OntologyVectorProjectionModel
 from app.projections.worker import run_projection_once
 from tests.test_smoke import ALICE, BOB, client
 
@@ -89,6 +89,34 @@ def test_ontology_rag_does_not_recall_unauthorized_objects() -> None:
     assert crm_context["source"]["projected_outbox_id"] > 0
     assert crm_context["security"]["classification"] == "confidential"
     assert crm_context["object"]["properties"]["name"] == "CRM Prod"
+
+
+def test_direct_ontology_rag_search_writes_agent_audit() -> None:
+    _project_objects("ri.asset.crm", "ri.asset.wiki")
+
+    response = client.post(
+        "/ai/rag/search",
+        json={"query": "CRM Prod", "base_type": "Asset", "limit": 5},
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        audit = (
+            db.query(AuditLogModel)
+            .filter(AuditLogModel.action_key == "ai.rag.search")
+            .order_by(AuditLogModel.id.desc())
+            .first()
+        )
+
+    assert audit is not None
+    assert audit.is_agent is True
+    assert audit.actor == "agent:bob"
+    assert audit.status == "simulated"
+    assert audit.decision["base_type"] == "Asset"
+    assert audit.decision["context_rids"] == ["ri.asset.crm"]
+    assert "query_hash" in audit.decision
+    assert "query" not in audit.decision
 
 
 def test_ontology_rag_scores_only_readable_properties_and_refines_with_objectset() -> None:

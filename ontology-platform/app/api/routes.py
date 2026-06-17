@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -309,6 +310,26 @@ def list_agent_tools(db: DbSession, actor: CurrentActor) -> AgentToolListOut:
 @router.post("/ai/rag/search", response_model=OntologyRagSearchOut)
 def search_ontology_rag(req: OntologyRagSearch, db: DbSession, actor: CurrentActor) -> OntologyRagSearchOut:
     contexts = search_contexts(db, actor, req.query, req.base_type, req.pipeline, req.limit)
+    context_rids = [str(context["rid"]) for context in contexts]
+    write_audit(
+        db,
+        actor=f"agent:{actor.id}",
+        action_key="ai.rag.search",
+        purpose=None,
+        decision={
+            "allowed": True,
+            "query_hash": hashlib.sha256(req.query.encode("utf-8")).hexdigest(),
+            "query_length": len(req.query),
+            "base_type": req.base_type,
+            "pipeline": [step.model_dump() for step in req.pipeline],
+            "context_rids": context_rids,
+        },
+        edits=[],
+        simulation={},
+        status="simulated",
+        is_agent=True,
+    )
+    db.commit()
     return OntologyRagSearchOut(contexts=[OntologyRagContextOut(**context) for context in contexts])
 
 
