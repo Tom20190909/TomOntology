@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import policy
 from app.models import (
     GraphLinkProjectionModel,
     ObjectModel,
@@ -163,6 +164,7 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
     if obj is None:
         raise ValueError(f"projection object not found: {rid}")
     property_classifications = _property_classifications(db, obj)
+    security_token_fields = policy.opensearch_document_security_tokens(obj.security or {})
     projection = db.get(ObjectSearchProjectionModel, rid)
     if projection is None:
         db.add(
@@ -172,6 +174,8 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
                 primary_key=obj.primary_key,
                 properties=obj.properties,
                 property_classifications=property_classifications,
+                security_tokens=security_token_fields["security_tokens"],
+                security_token_count=security_token_fields["security_token_count"],
                 security=obj.security,
                 deleted=obj.deleted,
                 projected_outbox_id=outbox_id,
@@ -183,6 +187,8 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
     projection.primary_key = obj.primary_key
     projection.properties = obj.properties
     projection.property_classifications = property_classifications
+    projection.security_tokens = security_token_fields["security_tokens"]
+    projection.security_token_count = security_token_fields["security_token_count"]
     projection.security = obj.security
     projection.deleted = obj.deleted
     projection.projected_outbox_id = outbox_id

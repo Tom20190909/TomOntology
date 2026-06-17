@@ -332,6 +332,8 @@ class ObjectSearchProjectionModel(Base):
     primary_key: Mapped[dict] = mapped_column(JSON, default=dict)
     properties: Mapped[dict] = mapped_column(JSON, default=dict)
     property_classifications: Mapped[dict] = mapped_column(JSON, default=dict)
+    security_tokens: Mapped[list] = mapped_column(JSON, default=list)
+    security_token_count: Mapped[int] = mapped_column(Integer, default=0)
     security: Mapped[dict] = mapped_column(JSON, default=dict)
     deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     projected_outbox_id: Mapped[int] = mapped_column(ForeignKey("outbox.id"), nullable=False)

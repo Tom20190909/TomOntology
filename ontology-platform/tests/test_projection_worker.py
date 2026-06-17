@@ -146,9 +146,34 @@ def test_object_projection_carries_property_high_water_for_safe_aggregates() -> 
     assert projection.property_classifications["status"] == "internal"
     assert projection.property_classifications["salaryBand"] == "confidential"
     assert projection.property_classifications["riskScore"] == "confidential"
+    assert projection.security_tokens == ["classification:internal"]
+    assert projection.security_token_count == 1
     assert alice_salary.redacted is True
     assert alice_salary.buckets == {}
     assert bob_salary.redacted is False
     assert bob_salary.buckets["B5"] == 1
     assert alice_status.redacted is False
     assert alice_status.buckets["active"] >= 1
+
+
+def test_object_projection_carries_security_tokens_for_search_index_filtering() -> None:
+    with SessionLocal() as db:
+        applied = edit_engine.apply(
+            db,
+            [E.modify("ri.asset.vault", "owner", "security")],
+            actor="bob",
+            action_key="test.projection_search_tokens",
+            idempotency_key=None,
+        )
+        assert applied
+        db.flush()
+        outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
+        result = run_projection_once(db)
+        projection = db.get(ObjectSearchProjectionModel, "ri.asset.vault")
+        db.commit()
+
+    assert result.processed >= 1
+    assert projection is not None
+    assert projection.projected_outbox_id == outbox.id
+    assert projection.security_tokens == ["classification:secret", "compartment:project-x"]
+    assert projection.security_token_count == 2

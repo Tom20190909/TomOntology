@@ -57,6 +57,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "property_classifications" in object_projection_columns
+    assert "security_tokens" in object_projection_columns
+    assert "security_token_count" in object_projection_columns
 
     edit_indexes = inspector.get_indexes("edit_log")
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
@@ -213,6 +215,61 @@ def test_projection_property_classification_migration_backfills_existing_rows(tm
     assert classifications["salaryBand"] == "confidential"
 
 
+def test_projection_security_token_migration_backfills_existing_rows(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'projection_tokens.db'}"
+    cfg = _alembic_config(database_url)
+    engine = create_engine(database_url)
+
+    command.upgrade(cfg, "0010_projection_property_classifications")
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO object_type (key, display_name, definition) VALUES ('Asset', 'Asset', '{}')"))
+        conn.execute(
+            text(
+                """
+                INSERT INTO obj (rid, type, primary_key, properties, security, provenance)
+                VALUES
+                  ('ri.asset.tokenized', 'Asset', '{}', '{}',
+                   '{"classification":"secret","compartments":["project-x"]}', '{}')
+                """
+            )
+        )
+        conn.execute(text("INSERT INTO outbox (topic, payload) VALUES ('ontology.edits.applied', '{}')"))
+        conn.execute(
+            text(
+                """
+                INSERT INTO object_search_projection
+                  (rid, type, primary_key, properties, property_classifications, security, deleted, projected_outbox_id)
+                VALUES
+                  ('ri.asset.tokenized', 'Asset', '{}', '{}', '{}',
+                   '{"classification":"secret","compartments":["project-x"]}', 0, 1)
+                """
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    with engine.connect() as conn:
+        row = (
+            conn.execute(
+                text(
+                    """
+                SELECT security_tokens, security_token_count
+                FROM object_search_projection
+                WHERE rid = 'ri.asset.tokenized'
+                """
+                )
+            )
+            .mappings()
+            .one()
+        )
+    tokens = row["security_tokens"]
+    if isinstance(tokens, str):
+        tokens = json.loads(tokens)
+
+    assert tokens == ["classification:secret", "compartment:project-x"]
+    assert row["security_token_count"] == 2
+
+
 def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     cfg = _alembic_config("postgresql+psycopg://ontology:ontology@localhost:5432/ontology")
 
@@ -242,6 +299,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE projection_checkpoint" in rendered
     assert "CREATE TABLE object_search_projection" in rendered
     assert "ALTER TABLE object_search_projection ADD COLUMN property_classifications" in rendered
+    assert "ALTER TABLE object_search_projection ADD COLUMN security_tokens" in rendered
+    assert "ALTER TABLE object_search_projection ADD COLUMN security_token_count" in rendered
     assert "CREATE TABLE graph_link_projection" in rendered
     assert "ix_graph_link_projection_to_rid" in rendered
     assert "projection.graph.backfill" in rendered
