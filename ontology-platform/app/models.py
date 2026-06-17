@@ -350,6 +350,36 @@ class WritebackAttemptModel(Base):
     attempted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ObjectSetSubscriptionModel(Base):
+    __tablename__ = "objectset_subscription"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(256))
+    owner: Mapped[str] = mapped_column(String(128), nullable=False)
+    base_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    pipeline: Mapped[list] = mapped_column(JSON, default=list)
+    actor: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_evaluated_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AlertEventModel(Base):
+    __tablename__ = "alert_event"
+    __table_args__ = (
+        UniqueConstraint("subscription_key", "object_rid", name="uq_alert_event_subscription_object"),
+        Index("ix_alert_event_subscription_key", "subscription_key"),
+        Index("ix_alert_event_status_created_at", "status", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    subscription_key: Mapped[str] = mapped_column(ForeignKey("objectset_subscription.key"), nullable=False)
+    object_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
+    object_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="queued")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class OutboxModel(Base):
     __tablename__ = "outbox"
     __table_args__ = (Index("ix_outbox_published_id", "published", "id"),)
