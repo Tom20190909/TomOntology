@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from app.api.deps import USERS
+from app.core import edit_engine
+from app.core import edits as E
 from app.db import SessionLocal, init_db
 from app.models import GraphLinkProjectionModel, ObjectSearchProjectionModel, OutboxModel, ProjectionCheckpointModel
+from app.projections.aggregate import aggregate_property_counts
 from app.projections.worker import run_projection_once
 from app.seed.access_risk import seed
 from tests.test_smoke import BOB, client
@@ -115,3 +119,36 @@ def test_projection_worker_projects_link_and_unlink_edits_to_graph_projection() 
     assert result.processed >= 1
     assert removed_edge.deleted is True
     assert removed_edge.projected_outbox_id == unlink_outbox.id
+
+
+def test_object_projection_carries_property_high_water_for_safe_aggregates() -> None:
+    with SessionLocal() as db:
+        applied = edit_engine.apply(
+            db,
+            [E.modify("ri.person.lina", "status", "active")],
+            actor="bob",
+            action_key="test.projection_highwater",
+            idempotency_key=None,
+        )
+        assert applied
+        db.flush()
+        outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
+        result = run_projection_once(db)
+        projection = db.get(ObjectSearchProjectionModel, "ri.person.lina")
+        alice_salary = aggregate_property_counts(db, "Person", "salaryBand", USERS["alice"])
+        bob_salary = aggregate_property_counts(db, "Person", "salaryBand", USERS["bob"])
+        alice_status = aggregate_property_counts(db, "Person", "status", USERS["alice"])
+        db.commit()
+
+    assert result.processed >= 1
+    assert projection is not None
+    assert projection.projected_outbox_id == outbox.id
+    assert projection.property_classifications["status"] == "internal"
+    assert projection.property_classifications["salaryBand"] == "confidential"
+    assert projection.property_classifications["riskScore"] == "confidential"
+    assert alice_salary.redacted is True
+    assert alice_salary.buckets == {}
+    assert bob_salary.redacted is False
+    assert bob_salary.buckets["B5"] == 1
+    assert alice_status.redacted is False
+    assert alice_status.buckets["active"] >= 1

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from alembic import command
@@ -53,6 +54,9 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
 
     audit_columns = {column["name"] for column in inspector.get_columns("audit_log")}
     assert {"prev_hash", "row_hash"} <= audit_columns
+
+    object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
+    assert "property_classifications" in object_projection_columns
 
     edit_indexes = inspector.get_indexes("edit_log")
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
@@ -142,6 +146,73 @@ def test_graph_projection_migration_backfills_existing_links(tmp_path: Path) -> 
     assert outbox_topic == "projection.graph.backfill"
 
 
+def test_projection_property_classification_migration_backfills_existing_rows(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'projection_classifications.db'}"
+    cfg = _alembic_config(database_url)
+    engine = create_engine(database_url)
+
+    command.upgrade(cfg, "0009_mapping_spec_registry")
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO object_type (key, display_name, definition) VALUES ('Person', 'Person', '{}')"))
+        conn.execute(
+            text(
+                """
+                INSERT INTO property_type (object_type, key, data_type, classification, write_mode)
+                VALUES
+                  ('Person', 'status', 'string', 'internal', 'pipeline-backed'),
+                  ('Person', 'salaryBand', 'string', 'confidential', 'pipeline-backed')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO obj (rid, type, primary_key, properties, security, provenance)
+                VALUES
+                  ('ri.person.projection', 'Person', '{}',
+                   '{"status":"active","salaryBand":"B5"}', '{"classification":"internal"}', '{}')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO outbox (topic, payload)
+                VALUES ('ontology.edits.applied', '{}')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO object_search_projection
+                  (rid, type, primary_key, properties, security, deleted, projected_outbox_id)
+                VALUES
+                  ('ri.person.projection', 'Person', '{}',
+                   '{"status":"active","salaryBand":"B5"}', '{"classification":"internal"}', 0, 1)
+                """
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    with engine.connect() as conn:
+        classifications = conn.execute(
+            text(
+                """
+                SELECT property_classifications
+                FROM object_search_projection
+                WHERE rid = 'ri.person.projection'
+                """
+            )
+        ).scalar_one()
+    if isinstance(classifications, str):
+        classifications = json.loads(classifications)
+
+    assert classifications["status"] == "internal"
+    assert classifications["salaryBand"] == "confidential"
+
+
 def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     cfg = _alembic_config("postgresql+psycopg://ontology:ontology@localhost:5432/ontology")
 
@@ -170,6 +241,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ck_er_candidate_confidence_range" in rendered
     assert "CREATE TABLE projection_checkpoint" in rendered
     assert "CREATE TABLE object_search_projection" in rendered
+    assert "ALTER TABLE object_search_projection ADD COLUMN property_classifications" in rendered
     assert "CREATE TABLE graph_link_projection" in rendered
     assert "ix_graph_link_projection_to_rid" in rendered
     assert "projection.graph.backfill" in rendered

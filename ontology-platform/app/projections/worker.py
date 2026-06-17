@@ -13,6 +13,7 @@ from app.models import (
     ObjectSearchProjectionModel,
     OutboxModel,
     ProjectionCheckpointModel,
+    PropertyTypeModel,
 )
 
 OBJECT_CHECKPOINT = "object_search"
@@ -161,6 +162,7 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
     obj = db.get(ObjectModel, rid)
     if obj is None:
         raise ValueError(f"projection object not found: {rid}")
+    property_classifications = _property_classifications(db, obj)
     projection = db.get(ObjectSearchProjectionModel, rid)
     if projection is None:
         db.add(
@@ -169,6 +171,7 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
                 type=obj.type,
                 primary_key=obj.primary_key,
                 properties=obj.properties,
+                property_classifications=property_classifications,
                 security=obj.security,
                 deleted=obj.deleted,
                 projected_outbox_id=outbox_id,
@@ -179,10 +182,25 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
     projection.type = obj.type
     projection.primary_key = obj.primary_key
     projection.properties = obj.properties
+    projection.property_classifications = property_classifications
     projection.security = obj.security
     projection.deleted = obj.deleted
     projection.projected_outbox_id = outbox_id
     projection.projected_at = dt.datetime.now(dt.UTC)
+
+
+def _property_classifications(db: Session, obj: ObjectModel) -> dict[str, str]:
+    rows = db.execute(select(PropertyTypeModel).where(PropertyTypeModel.object_type_key == obj.type)).scalars().all()
+    classifications = {row.key: row.classification for row in rows}
+
+    from app.ontology.functions import DERIVED
+
+    for key, fn in DERIVED.items():
+        object_type, property_key = key.split(".", 1)
+        if object_type == obj.type:
+            _, classification = fn(db, obj)
+            classifications[property_key] = classification
+    return classifications
 
 
 def _project_link(db: Session, edge: dict[str, str | bool], outbox_id: int) -> None:
