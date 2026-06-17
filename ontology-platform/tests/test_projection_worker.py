@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from app.db import SessionLocal, init_db
-from app.models import ObjectSearchProjectionModel, OutboxModel, ProjectionCheckpointModel
+from app.models import GraphLinkProjectionModel, ObjectSearchProjectionModel, OutboxModel, ProjectionCheckpointModel
 from app.projections.worker import run_projection_once
 from app.seed.access_risk import seed
 from tests.test_smoke import BOB, client
@@ -49,3 +49,69 @@ def test_projection_worker_consumes_outbox_into_object_projection_with_lag() -> 
         db.commit()
 
     assert second.processed == 0
+
+
+def test_projection_worker_projects_link_and_unlink_edits_to_graph_projection() -> None:
+    created = client.post(
+        "/actions/access.request_review/invoke",
+        json={"input": {"person_rid": "ri.person.zhangwei", "reason": "graph projection test"}},
+        headers=BOB,
+    )
+    assert created.json()["status"] == "applied"
+    finding_rid = created.json()["edits"][0]["rid"]
+
+    with SessionLocal() as db:
+        create_outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
+        result = run_projection_once(db)
+        edge = (
+            db.execute(
+                select(GraphLinkProjectionModel).where(
+                    GraphLinkProjectionModel.from_rid == finding_rid,
+                    GraphLinkProjectionModel.link_type == "aboutPerson",
+                    GraphLinkProjectionModel.to_rid == "ri.person.zhangwei",
+                )
+            )
+            .scalars()
+            .one()
+        )
+        graph_checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        db.commit()
+
+    assert result.processed >= 1
+    assert edge.deleted is False
+    assert edge.projected_outbox_id == create_outbox.id
+    assert graph_checkpoint is not None
+    assert graph_checkpoint.last_outbox_id >= create_outbox.id
+
+    revoked = client.post(
+        "/actions/asset.revoke_access/invoke",
+        json={
+            "input": {
+                "person_rid": "ri.person.lina",
+                "asset_rid": "ri.asset.wiki",
+                "reason": "graph projection unlink test",
+            }
+        },
+        headers=BOB,
+    )
+    assert revoked.json()["status"] == "applied"
+
+    with SessionLocal() as db:
+        unlink_outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
+        result = run_projection_once(db)
+        removed_edge = (
+            db.execute(
+                select(GraphLinkProjectionModel).where(
+                    GraphLinkProjectionModel.from_rid == "ri.person.lina",
+                    GraphLinkProjectionModel.link_type == "accessedAsset",
+                    GraphLinkProjectionModel.to_rid == "ri.asset.wiki",
+                )
+            )
+            .scalars()
+            .one()
+        )
+        db.commit()
+
+    assert result.processed >= 1
+    assert removed_edge.deleted is True
+    assert removed_edge.projected_outbox_id == unlink_outbox.id

@@ -119,6 +119,13 @@ def _discretionary_object_types(actor: Actor) -> set[str] | None:
     return allowed
 
 
+def _database_object_type_grants(actor: Actor) -> list[str]:
+    granted_types = _discretionary_object_types(actor)
+    if granted_types is None:
+        return ["*"]
+    return sorted(granted_types)
+
+
 def object_visibility_predicate(actor: Actor, object_type: str | None = None) -> ObjectVisibilityPredicate:
     with tracer.start_as_current_span("policy.decide") as span:
         span.set_attribute("actor.id", actor.id)
@@ -166,6 +173,10 @@ def install_database_policy_context(db: Session, actor: Actor) -> None:
     db.execute(
         text("SET LOCAL app.compartments = :compartments"),
         {"compartments": json.dumps(sorted(actor.compartments))},
+    )
+    db.execute(
+        text("SET LOCAL app.object_types = :object_types"),
+        {"object_types": json.dumps(_database_object_type_grants(actor))},
     )
 
 

@@ -7,9 +7,16 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ObjectModel, ObjectSearchProjectionModel, OutboxModel, ProjectionCheckpointModel
+from app.models import (
+    GraphLinkProjectionModel,
+    ObjectModel,
+    ObjectSearchProjectionModel,
+    OutboxModel,
+    ProjectionCheckpointModel,
+)
 
-CHECKPOINT_NAME = "object_search"
+OBJECT_CHECKPOINT = "object_search"
+GRAPH_CHECKPOINT = "graph_links"
 
 
 @dataclass(frozen=True)
@@ -20,26 +27,35 @@ class ProjectionRunResult:
 
 
 def run_projection_once(db: Session, batch_size: int = 100) -> ProjectionRunResult:
-    checkpoint = _checkpoint(db)
-    events = (
+    object_checkpoint = _checkpoint(db, OBJECT_CHECKPOINT)
+    graph_checkpoint = _checkpoint(db, GRAPH_CHECKPOINT)
+    object_events = _events_after(db, object_checkpoint.last_outbox_id, batch_size)
+    graph_events = _events_after(db, graph_checkpoint.last_outbox_id, batch_size)
+    now = dt.datetime.now(dt.UTC)
+
+    object_processed, object_last_id, object_lag = _project_object_events(db, object_events, now)
+    graph_processed, graph_last_id, graph_lag = _project_graph_events(db, graph_events, now)
+
+    _update_checkpoint(object_checkpoint, object_processed, object_last_id, object_lag, now)
+    _update_checkpoint(graph_checkpoint, graph_processed, graph_last_id, graph_lag, now)
+
+    processed = object_processed + graph_processed
+    last_outbox_id = max(object_checkpoint.last_outbox_id, graph_checkpoint.last_outbox_id)
+    lag_seconds = max(object_checkpoint.lag_seconds, graph_checkpoint.lag_seconds)
+    return ProjectionRunResult(processed=processed, last_outbox_id=last_outbox_id, lag_seconds=lag_seconds)
+
+
+def _events_after(db: Session, last_outbox_id: int, batch_size: int) -> list[OutboxModel]:
+    return list(
         db.execute(
-            select(OutboxModel)
-            .where(OutboxModel.id > checkpoint.last_outbox_id)
-            .order_by(OutboxModel.id)
-            .limit(batch_size)
+            select(OutboxModel).where(OutboxModel.id > last_outbox_id).order_by(OutboxModel.id).limit(batch_size)
         )
         .scalars()
         .all()
     )
-    if not events:
-        checkpoint.lag_seconds = 0.0
-        return ProjectionRunResult(
-            processed=0,
-            last_outbox_id=checkpoint.last_outbox_id,
-            lag_seconds=0.0,
-        )
 
-    now = dt.datetime.now(dt.UTC)
+
+def _project_object_events(db: Session, events: list[OutboxModel], now: dt.datetime) -> tuple[int, int, float]:
     processed = 0
     last_outbox_id = 0
     lag_seconds = 0.0
@@ -56,18 +72,46 @@ def run_projection_once(db: Session, batch_size: int = 100) -> ProjectionRunResu
         if event_ts.tzinfo is None:
             event_ts = event_ts.replace(tzinfo=dt.UTC)
         lag_seconds = max(lag_seconds, (now - event_ts).total_seconds())
+    return processed, last_outbox_id, lag_seconds
 
+
+def _project_graph_events(db: Session, events: list[OutboxModel], now: dt.datetime) -> tuple[int, int, float]:
+    processed = 0
+    last_outbox_id = 0
+    lag_seconds = 0.0
+    for event in events:
+        if event.topic != "ontology.edits.applied":
+            last_outbox_id = event.id
+            continue
+        for edge in _link_edges(event.payload):
+            _project_link(db, edge, event.id)
+        db.flush()
+        processed += 1
+        last_outbox_id = event.id
+        event_ts = event.ts
+        if event_ts.tzinfo is None:
+            event_ts = event_ts.replace(tzinfo=dt.UTC)
+        lag_seconds = max(lag_seconds, (now - event_ts).total_seconds())
+    return processed, last_outbox_id, lag_seconds
+
+
+def _update_checkpoint(
+    checkpoint: ProjectionCheckpointModel,
+    processed: int,
+    last_outbox_id: int,
+    lag_seconds: float,
+    now: dt.datetime,
+) -> None:
     checkpoint.last_outbox_id = max(checkpoint.last_outbox_id, last_outbox_id)
     checkpoint.processed_count += processed
     checkpoint.lag_seconds = max(0.0, lag_seconds)
     checkpoint.updated_at = now
-    return ProjectionRunResult(processed=processed, last_outbox_id=checkpoint.last_outbox_id, lag_seconds=lag_seconds)
 
 
-def _checkpoint(db: Session) -> ProjectionCheckpointModel:
-    checkpoint = db.get(ProjectionCheckpointModel, CHECKPOINT_NAME)
+def _checkpoint(db: Session, name: str) -> ProjectionCheckpointModel:
+    checkpoint = db.get(ProjectionCheckpointModel, name)
     if checkpoint is None:
-        checkpoint = ProjectionCheckpointModel(name=CHECKPOINT_NAME)
+        checkpoint = ProjectionCheckpointModel(name=name)
         db.add(checkpoint)
         db.flush()
     return checkpoint
@@ -85,6 +129,32 @@ def _object_rids(payload: dict[str, Any]) -> set[str]:
         if isinstance(rid, str) and rid.startswith("ri."):
             rids.add(rid)
     return rids
+
+
+def _link_edges(payload: dict[str, Any]) -> list[dict[str, str | bool]]:
+    edges: list[dict[str, str | bool]] = []
+    edits = payload.get("edits", [])
+    if not isinstance(edits, list):
+        return edges
+    for edit in edits:
+        if not isinstance(edit, dict):
+            continue
+        if edit.get("op") not in {"link", "unlink"}:
+            continue
+        from_rid = edit.get("from_rid")
+        link_type = edit.get("link_type")
+        to_rid = edit.get("to_rid")
+        if not all(isinstance(value, str) and value for value in (from_rid, link_type, to_rid)):
+            raise ValueError("link projection event is missing edge identity")
+        edges.append(
+            {
+                "from_rid": str(from_rid),
+                "link_type": str(link_type),
+                "to_rid": str(to_rid),
+                "deleted": edit["op"] == "unlink",
+            }
+        )
+    return edges
 
 
 def _project_object(db: Session, rid: str, outbox_id: int) -> None:
@@ -113,3 +183,32 @@ def _project_object(db: Session, rid: str, outbox_id: int) -> None:
     projection.deleted = obj.deleted
     projection.projected_outbox_id = outbox_id
     projection.projected_at = dt.datetime.now(dt.UTC)
+
+
+def _project_link(db: Session, edge: dict[str, str | bool], outbox_id: int) -> None:
+    existing = (
+        db.execute(
+            select(GraphLinkProjectionModel).where(
+                GraphLinkProjectionModel.from_rid == edge["from_rid"],
+                GraphLinkProjectionModel.link_type == edge["link_type"],
+                GraphLinkProjectionModel.to_rid == edge["to_rid"],
+            )
+        )
+        .scalars()
+        .one_or_none()
+    )
+    if existing is None:
+        db.add(
+            GraphLinkProjectionModel(
+                from_rid=str(edge["from_rid"]),
+                link_type=str(edge["link_type"]),
+                to_rid=str(edge["to_rid"]),
+                deleted=bool(edge["deleted"]),
+                projected_outbox_id=outbox_id,
+                projected_at=dt.datetime.now(dt.UTC),
+            )
+        )
+        return
+    existing.deleted = bool(edge["deleted"])
+    existing.projected_outbox_id = outbox_id
+    existing.projected_at = dt.datetime.now(dt.UTC)

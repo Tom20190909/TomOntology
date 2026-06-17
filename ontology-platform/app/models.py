@@ -320,3 +320,21 @@ class ObjectSearchProjectionModel(Base):
     deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     projected_outbox_id: Mapped[int] = mapped_column(ForeignKey("outbox.id"), nullable=False)
     projected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class GraphLinkProjectionModel(Base):
+    __tablename__ = "graph_link_projection"
+    __table_args__ = (
+        UniqueConstraint("from_rid", "link_type", "to_rid", name="uq_graph_link_projection_edge"),
+        Index("ix_graph_link_projection_from_rid", "from_rid"),
+        Index("ix_graph_link_projection_to_rid", "to_rid"),
+        Index("ix_graph_link_projection_type", "link_type"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    from_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
+    link_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    to_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    projected_outbox_id: Mapped[int] = mapped_column(ForeignKey("outbox.id"), nullable=False)
+    projected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)

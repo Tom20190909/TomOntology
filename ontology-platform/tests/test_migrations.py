@@ -44,6 +44,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "entity_resolution_candidate",
         "projection_checkpoint",
         "object_search_projection",
+        "graph_link_projection",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
@@ -89,6 +90,57 @@ def test_audit_hash_migration_backfills_existing_rows(tmp_path: Path) -> None:
         assert verify_audit_chain(db) is True
 
 
+def test_graph_projection_migration_backfills_existing_links(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'graph_backfill.db'}"
+    cfg = _alembic_config(database_url)
+    engine = create_engine(database_url)
+
+    command.upgrade(cfg, "0007_projection_worker")
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO object_type (key, display_name, definition) VALUES ('Person', 'Person', '{}')"))
+        conn.execute(text("INSERT INTO object_type (key, display_name, definition) VALUES ('Asset', 'Asset', '{}')"))
+        conn.execute(
+            text(
+                """
+                INSERT INTO link_type (key, from_type, to_type)
+                VALUES ('accessedAsset', 'Person', 'Asset')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO obj (rid, type, primary_key, properties, security, provenance)
+                VALUES
+                  ('ri.person.backfill', 'Person', '{}', '{}', '{"classification":"internal"}', '{}'),
+                  ('ri.asset.backfill', 'Asset', '{}', '{}', '{"classification":"internal"}', '{}')
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO obj_link (from_rid, link_type, to_rid)
+                VALUES ('ri.person.backfill', 'accessedAsset', 'ri.asset.backfill')
+                """
+            )
+        )
+
+    command.upgrade(cfg, "head")
+
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT * FROM graph_link_projection")).mappings().one()
+        outbox_topic = conn.execute(
+            text("SELECT topic FROM outbox WHERE id = :id"), {"id": row["projected_outbox_id"]}
+        ).scalar_one()
+
+    assert row["from_rid"] == "ri.person.backfill"
+    assert row["link_type"] == "accessedAsset"
+    assert row["to_rid"] == "ri.asset.backfill"
+    assert row["deleted"] in (False, 0)
+    assert outbox_topic == "projection.graph.backfill"
+
+
 def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     cfg = _alembic_config("postgresql+psycopg://ontology:ontology@localhost:5432/ontology")
 
@@ -114,6 +166,14 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ck_er_candidate_confidence_range" in rendered
     assert "CREATE TABLE projection_checkpoint" in rendered
     assert "CREATE TABLE object_search_projection" in rendered
+    assert "CREATE TABLE graph_link_projection" in rendered
+    assert "ix_graph_link_projection_to_rid" in rendered
+    assert "projection.graph.backfill" in rendered
+    assert "INSERT INTO graph_link_projection" in rendered
+    assert "current_setting('app.object_types', true)" in rendered
+    assert "graph_link_projection.deleted = false" in rendered
+    assert "ALTER TABLE graph_link_projection ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY graph_link_projection_visibility" in rendered
     assert "CREATE INDEX ix_outbox_published_id" in rendered
     assert "ALTER TABLE object_search_projection ENABLE ROW LEVEL SECURITY" in rendered
     assert "CREATE POLICY object_search_projection_visibility" in rendered

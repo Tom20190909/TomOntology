@@ -38,11 +38,13 @@ def test_policy_context_sets_postgres_rls_gucs() -> None:
 
     policy.install_database_policy_context(db, USERS["bob"])
 
-    assert db.execute.call_count == 2
+    assert db.execute.call_count == 3
     first_params = db.execute.call_args_list[0].args[1]
     second_params = db.execute.call_args_list[1].args[1]
+    third_params = db.execute.call_args_list[2].args[1]
     assert first_params == {"clearance": str(policy.CLASSIFICATION_RANK["secret"])}
     assert second_params == {"compartments": '["project-x"]'}
+    assert third_params == {"object_types": '["*"]'}
 
 
 def test_policy_context_is_noop_for_sqlite() -> None:

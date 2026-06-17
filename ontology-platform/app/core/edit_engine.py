@@ -18,6 +18,7 @@ from app.models import (
     EditLogModel,
     EntityResolutionCandidateModel,
     LinkModel,
+    LinkTypeModel,
     ObjectModel,
     OutboxModel,
     RawBatchModel,
@@ -96,6 +97,22 @@ def _already_applied(db: Session, idempotency_key: str | None) -> bool:
     return db.execute(stmt).first() is not None
 
 
+def _validate_link_edit(db: Session, edit: Edit) -> None:
+    if not edit.from_rid or not edit.link_type or not edit.to_rid:
+        raise ValueError("link edit is missing edge identity")
+    link_type = db.get(LinkTypeModel, edit.link_type)
+    if link_type is None:
+        raise ValueError(f"link type not found: {edit.link_type}")
+
+    db.flush()
+    from_obj = db.get(ObjectModel, edit.from_rid)
+    to_obj = db.get(ObjectModel, edit.to_rid)
+    if from_obj is None or to_obj is None or from_obj.deleted or to_obj.deleted:
+        raise ValueError("link endpoint object not found")
+    if from_obj.type != link_type.from_type or to_obj.type != link_type.to_type:
+        raise ValueError("link endpoint types do not match link type")
+
+
 def apply(
     db: Session,
     edits: list[Edit],
@@ -136,8 +153,10 @@ def apply(
                 obj.properties = props
                 obj.version += 1
             elif e.op == "link":
+                _validate_link_edit(db, e)
                 db.add(LinkModel(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid))
             elif e.op == "unlink":
+                _validate_link_edit(db, e)
                 db.query(LinkModel).filter_by(from_rid=e.from_rid, link_type=e.link_type, to_rid=e.to_rid).delete()
             elif e.op == "delete":
                 obj = db.get(ObjectModel, e.target_rid)
