@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -16,6 +17,7 @@ from app.ingest.jdbc_connector import pull_jdbc_source
 from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
+    ApprovalRequestModel,
     AuditLogModel,
     EditLogModel,
     ObjectModel,
@@ -314,6 +316,32 @@ def invoke_action(key: str, req: ActionInvoke, db: DbSession, actor: CurrentActo
     if not action:
         raise HTTPException(404, "action type not found")
     return action_runtime.invoke(db, action, actor, req)
+
+
+@router.post("/approvals/{approval_id}/approve", response_model=ActionResult)
+def approve_action(approval_id: int, db: DbSession, actor: CurrentActor) -> ActionResult:
+    approval = db.get(ApprovalRequestModel, approval_id)
+    if approval is None:
+        raise HTTPException(404, "approval request not found")
+    if approval.status != "pending":
+        raise HTTPException(409, "approval request is not pending")
+    action = db.get(ActionTypeModel, approval.action_key)
+    if action is None:
+        raise HTTPException(409, "approval action type is not installed")
+
+    result = action_runtime.invoke(
+        db,
+        action,
+        actor,
+        ActionInvoke(input=approval.request_input, purpose=approval.purpose, dry_run=False, approve=True),
+        approved_by_approval_id=approval.id,
+    )
+    if result.status == "applied":
+        approval.status = "approved"
+        approval.decided_by = actor.id
+        approval.decided_at = dt.datetime.now(dt.UTC)
+        db.commit()
+    return result
 
 
 # ----------------------------------------------------------------- audit / edits

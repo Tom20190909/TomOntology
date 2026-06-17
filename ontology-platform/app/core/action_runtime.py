@@ -41,7 +41,14 @@ def _function_trace(action: ActionTypeModel) -> dict[str, str]:
     }
 
 
-def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke) -> ActionResult:
+def invoke(
+    db: Session,
+    action: ActionTypeModel,
+    actor: Actor,
+    req: ActionInvoke,
+    *,
+    approved_by_approval_id: int | None = None,
+) -> ActionResult:
     with tracer.start_as_current_span("action.invoke") as span:
         action_key = action.key
         span.set_attribute("action.key", action_key)
@@ -150,6 +157,59 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 reason="target classification requires approval; re-invoke with approve=true",
             )
 
+        if needs_approval and req.approve:
+            approval_request = (
+                db.get(ApprovalRequestModel, approved_by_approval_id) if approved_by_approval_id else None
+            )
+            if approval_request is None:
+                audit = write_audit(
+                    db,
+                    actor=actor.id,
+                    action_key=action_key,
+                    purpose=req.purpose,
+                    decision={
+                        "allowed": False,
+                        "reason": "approval_id is required for approval-gated actions",
+                        "function": function_trace,
+                    },
+                    edits=[],
+                    simulation=sim,
+                    status="denied",
+                )
+                db.commit()
+                return ActionResult(
+                    status="denied",
+                    reason="approval_id is required for approval-gated actions",
+                    audit_id=audit.id,
+                )
+            if (
+                approval_request.status != "pending"
+                or approval_request.action_key != action_key
+                or approval_request.request_input != req.input
+            ):
+                audit = write_audit(
+                    db,
+                    actor=actor.id,
+                    action_key=action_key,
+                    purpose=req.purpose,
+                    decision={
+                        "allowed": False,
+                        "reason": "approval request does not match this action invocation",
+                        "function": function_trace,
+                        "approval_id": approval_request.id,
+                    },
+                    edits=[],
+                    simulation=sim,
+                    status="denied",
+                )
+                db.commit()
+                return ActionResult(
+                    status="denied",
+                    reason="approval request does not match this action invocation",
+                    audit_id=audit.id,
+                    approval_id=approval_request.id,
+                )
+
         # 5. apply (idempotent) + audit
         try:
             applied = edit_engine.apply(
@@ -184,6 +244,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
                 "approved": req.approve,
                 "function": function_trace,
                 "compensation": compensation,
+                **({"approval_id": approved_by_approval_id} if approved_by_approval_id is not None else {}),
             },
             edits=applied,
             simulation=sim,

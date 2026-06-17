@@ -141,8 +141,7 @@ def test_action_approval_gate_then_apply():
     body = {"input": {"person_rid": "ri.person.zhangwei", "asset_rid": "ri.asset.crm", "reason": "offboarding"}}
     pending = client.post("/actions/asset.revoke_access/invoke", json=body, headers=BOB).json()
     assert pending["status"] == "pending_approval"
-    body_ok = dict(body, approve=True)
-    applied = client.post("/actions/asset.revoke_access/invoke", json=body_ok, headers=BOB).json()
+    applied = client.post(f"/approvals/{pending['approval_id']}/approve", headers=BOB).json()
     assert applied["status"] == "applied"
     assert any(e["op"] == "unlink" for e in applied["edits"])
     edits = client.get("/edits", headers=BOB).json()
