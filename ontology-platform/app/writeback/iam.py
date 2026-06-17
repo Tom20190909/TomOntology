@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import IamAccessGrantModel, OutboxModel, ProjectionCheckpointModel, WritebackAttemptModel
+from app.models import AuditLogModel, IamAccessGrantModel, OutboxModel, ProjectionCheckpointModel, WritebackAttemptModel
 
 CHECKPOINT = "writeback_iam"
 ADAPTER = "iam"
@@ -17,6 +17,12 @@ ADAPTER = "iam"
 class WritebackRunResult:
     processed: int
     last_outbox_id: int
+
+
+@dataclass(frozen=True)
+class ReconciliationResult:
+    checked: int
+    drift: int
 
 
 def run_iam_writeback_once(db: Session, batch_size: int = 100) -> WritebackRunResult:
@@ -97,7 +103,10 @@ def _revoke_access(db: Session, event: OutboxModel, person_rid: str, asset_rid: 
             target,
             idempotency_key,
             "failed",
-            {"error": "iam access grant not found"},
+            {
+                "error": "iam access grant not found",
+                "compensation": _event_compensation(db, event),
+            },
         )
         return
     grant.active = False
@@ -108,6 +117,57 @@ def _revoke_access(db: Session, event: OutboxModel, person_rid: str, asset_rid: 
     status = "verified" if verified is not None and verified.active is False else "failed"
     result: dict[str, Any] = {"active": verified.active if verified is not None else None}
     _record_attempt(db, event, target, idempotency_key, status, result)
+
+
+def reconcile_iam_writeback(db: Session) -> ReconciliationResult:
+    attempts = (
+        db.execute(
+            select(WritebackAttemptModel)
+            .where(WritebackAttemptModel.adapter == ADAPTER, WritebackAttemptModel.status == "verified")
+            .order_by(WritebackAttemptModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    drift = 0
+    for attempt in attempts:
+        person_rid = attempt.target.get("person_rid")
+        asset_rid = attempt.target.get("asset_rid")
+        if not isinstance(person_rid, str) or not isinstance(asset_rid, str):
+            attempt.status = "drift"
+            attempt.result = {**attempt.result, "drift": "writeback target is malformed"}
+            drift += 1
+            continue
+        grant = db.get(IamAccessGrantModel, (person_rid, asset_rid))
+        if grant is None or grant.active:
+            attempt.status = "drift"
+            attempt.result = {**attempt.result, "drift": "iam grant is active or missing"}
+            drift += 1
+            continue
+        attempt.result = {**attempt.result, "reconciled": True}
+    db.flush()
+    return ReconciliationResult(checked=len(attempts), drift=drift)
+
+
+def _event_compensation(db: Session, event: OutboxModel) -> dict[str, Any] | None:
+    action_key = event.payload.get("action_key")
+    edits = event.payload.get("edits")
+    if not isinstance(action_key, str) or not isinstance(edits, list):
+        return None
+    audits = (
+        db.execute(
+            select(AuditLogModel)
+            .where(AuditLogModel.action_key == action_key, AuditLogModel.status == "applied")
+            .order_by(AuditLogModel.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    for audit in audits:
+        if audit.edits == edits:
+            compensation = audit.decision.get("compensation")
+            return compensation if isinstance(compensation, dict) else None
+    return None
 
 
 def _record_attempt(

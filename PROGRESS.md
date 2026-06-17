@@ -68,7 +68,7 @@
 | P3.2 Approval routing API | done | Sensitive targets enter an approval route; approval decision is auditable; approved action executes with idempotency and policy context | Done: pending approvals are persisted and linked to audit; direct approve shortcuts are denied; approve/reject routes update approval state and emit auditable decisions |
 | P3.3 IAM writeback adapter | done | At least one source-system writeback adapter consumes confirmed Edits for `asset.revoke_access` in Approval-Gated mode and verifies source state | Done: IAM writeback worker consumes approved revoke-access outbox events, updates durable IAM grant state, records verified writeback attempts, and advances an idempotent checkpoint |
 | P3.4 Impact preview and execution status | done | Users can see pre-execution diff and post-execution status/audit from backend APIs; frontend remains later unless requested | Done: `/actions/{key}/preview` returns auditable dry-run impact diffs without creating approvals; `/actions/executions/{audit_id}` joins audit, approval, simulation, edits, and writeback attempts |
-| P3.5 Writeback reconciliation and failure compensation | todo | Failed writeback can be compensated with inverse Edits; reconciliation detects no drift after success | Start with IAM reconciliation that records drift/failure attempts and exposes compensation inputs |
+| P3.5 Writeback reconciliation and failure compensation | doing | Failed writeback can be compensated with inverse Edits; reconciliation detects no drift after success | Start with IAM reconciliation that records drift/failure attempts and exposes compensation inputs |
 
 ## Working Rules
 
