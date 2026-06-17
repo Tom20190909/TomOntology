@@ -79,7 +79,7 @@
 - Impact preview and execution status are available through backend APIs: `/actions/{key}/preview` and `/actions/executions/{audit_id}`.
 - Phase 3 DoD status: closed for backend scaffold/integration-test level. Object-page frontend trigger remains deferred to Phase 5 workbench unless pulled forward.
 
-## Current Milestone: Phase 4 - Derived Properties, Rules, and Alerts
+## Completed Milestone: Phase 4 - Derived Properties, Rules, and Alerts
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
@@ -97,6 +97,15 @@
 - Named ObjectSet subscriptions persist in Alembic-managed tables and alert worker enqueues only subscription-actor-visible new members with minimal alert payload.
 - Independent review findings closed: normal object/ObjectSet reads redact rule dependency provenance; Action runtime authorizes create object type grants and provenance dependency RIDs before returning create payloads; alert worker expands beyond the first 1000 visible members instead of permanently skipping later members.
 - Phase 4 DoD status: closed for backend scaffold/integration-test level. Next step: wait for confirmation before Phase 4.5 AI plane MVP.
+
+## Current Milestone: Phase 4.5 - AI Plane MVP
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| P4.5.1 AgentToolBinding registry | doing | Function/Action bindings expose typed tools with autonomy tier and risk tier; tool list is constrained by actor permissions | Add metamodel, migration, seed bindings, and `/ai/tools` permission-gated listing |
+| P4.5.2 Ontology RAG projection and retrieval | todo | Retrieval returns typed object context with schema, source/provenance, classification, and no unauthorized objects | Add vector/RAG projection scaffold using ObjectSet refinement and policy-gated retrieval |
+| P4.5.3 T0 read-only Copilot and T1 drafted actions | todo | Agent reads only through ObjectSet/RAG, drafts actions through Action preview/approval, and does not apply Edits directly | Add `/ai/agent/invoke` orchestration with T0/T1 autonomy enforcement and audit |
+| P4.5.4 Offline Eval gate | todo | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Add executable eval suite and `make check` coverage |
 
 ## Working Rules
 
