@@ -53,6 +53,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "objectset_subscription",
         "alert_event",
         "agent_tool_binding",
+        "ontology_vector_projection",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
@@ -320,6 +321,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE POLICY object_search_projection_visibility" in rendered
     assert "CREATE TABLE agent_tool_binding" in rendered
     assert "ck_agent_tool_binding_autonomy" in rendered
+    assert "CREATE TABLE ontology_vector_projection" in rendered
+    assert "ix_ontology_vector_projection_projected_outbox_id" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

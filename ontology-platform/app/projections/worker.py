@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.rag import project_object_context
 from app.core import policy
 from app.models import (
     GraphLinkProjectionModel,
@@ -19,6 +20,7 @@ from app.models import (
 
 OBJECT_CHECKPOINT = "object_search"
 GRAPH_CHECKPOINT = "graph_links"
+VECTOR_CHECKPOINT = "ontology_vector"
 
 
 @dataclass(frozen=True)
@@ -29,21 +31,30 @@ class ProjectionRunResult:
 
 
 def run_projection_once(db: Session, batch_size: int = 100) -> ProjectionRunResult:
+    db.flush()
     object_checkpoint = _checkpoint(db, OBJECT_CHECKPOINT)
     graph_checkpoint = _checkpoint(db, GRAPH_CHECKPOINT)
+    vector_checkpoint = _checkpoint(db, VECTOR_CHECKPOINT)
     object_events = _events_after(db, object_checkpoint.last_outbox_id, batch_size)
     graph_events = _events_after(db, graph_checkpoint.last_outbox_id, batch_size)
+    vector_events = _events_after(db, vector_checkpoint.last_outbox_id, batch_size)
     now = dt.datetime.now(dt.UTC)
 
     object_processed, object_last_id, object_lag = _project_object_events(db, object_events, now)
     graph_processed, graph_last_id, graph_lag = _project_graph_events(db, graph_events, now)
+    vector_processed, vector_last_id, vector_lag = _project_vector_events(db, vector_events, now)
 
     _update_checkpoint(object_checkpoint, object_processed, object_last_id, object_lag, now)
     _update_checkpoint(graph_checkpoint, graph_processed, graph_last_id, graph_lag, now)
+    _update_checkpoint(vector_checkpoint, vector_processed, vector_last_id, vector_lag, now)
 
-    processed = object_processed + graph_processed
-    last_outbox_id = max(object_checkpoint.last_outbox_id, graph_checkpoint.last_outbox_id)
-    lag_seconds = max(object_checkpoint.lag_seconds, graph_checkpoint.lag_seconds)
+    processed = object_processed + graph_processed + vector_processed
+    last_outbox_id = max(
+        object_checkpoint.last_outbox_id,
+        graph_checkpoint.last_outbox_id,
+        vector_checkpoint.last_outbox_id,
+    )
+    lag_seconds = max(object_checkpoint.lag_seconds, graph_checkpoint.lag_seconds, vector_checkpoint.lag_seconds)
     return ProjectionRunResult(processed=processed, last_outbox_id=last_outbox_id, lag_seconds=lag_seconds)
 
 
@@ -87,6 +98,26 @@ def _project_graph_events(db: Session, events: list[OutboxModel], now: dt.dateti
             continue
         for edge in _link_edges(event.payload):
             _project_link(db, edge, event.id)
+        db.flush()
+        processed += 1
+        last_outbox_id = event.id
+        event_ts = event.ts
+        if event_ts.tzinfo is None:
+            event_ts = event_ts.replace(tzinfo=dt.UTC)
+        lag_seconds = max(lag_seconds, (now - event_ts).total_seconds())
+    return processed, last_outbox_id, lag_seconds
+
+
+def _project_vector_events(db: Session, events: list[OutboxModel], now: dt.datetime) -> tuple[int, int, float]:
+    processed = 0
+    last_outbox_id = 0
+    lag_seconds = 0.0
+    for event in events:
+        if event.topic != "ontology.edits.applied":
+            last_outbox_id = event.id
+            continue
+        for rid in _object_rids(event.payload):
+            project_object_context(db, rid, event.id)
         db.flush()
         processed += 1
         last_outbox_id = event.id

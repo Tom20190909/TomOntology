@@ -7,7 +7,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _SENSITIVE_KEY_MARKERS = (
     "auth",
@@ -217,3 +217,27 @@ class AgentToolOut(BaseModel):
 
 class AgentToolListOut(BaseModel):
     tools: list[AgentToolOut] = []
+
+
+class OntologyRagSearch(BaseModel):
+    query: str = Field(..., min_length=1, max_length=512)
+    base_type: str | None = None
+    pipeline: list[ObjectSetOp] = []
+    limit: int = Field(default=5, ge=1, le=50)
+
+
+class OntologyRagContextOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    rid: str
+    type: str
+    score: float
+    text: str
+    schema_: dict[str, Any] = Field(alias="schema")
+    source: dict[str, Any]
+    security: dict[str, Any]
+    object: ObjectOut
+
+
+class OntologyRagSearchOut(BaseModel):
+    contexts: list[OntologyRagContextOut] = []

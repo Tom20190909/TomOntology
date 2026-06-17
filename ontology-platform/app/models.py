@@ -442,6 +442,29 @@ class ObjectSearchProjectionModel(Base):
     projected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class OntologyVectorProjectionModel(Base):
+    __tablename__ = "ontology_vector_projection"
+    __table_args__ = (
+        Index("ix_ontology_vector_projection_type", "type"),
+        Index("ix_ontology_vector_projection_projected_outbox_id", "projected_outbox_id"),
+    )
+
+    rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), primary_key=True)
+    type: Mapped[str] = mapped_column(String(128), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list] = mapped_column(JSON, default=list)
+    schema: Mapped[dict] = mapped_column(JSON, default=dict)
+    content: Mapped[dict] = mapped_column(JSON, default=dict)
+    property_classifications: Mapped[dict] = mapped_column(JSON, default=dict)
+    security_tokens: Mapped[list] = mapped_column(JSON, default=list)
+    security_token_count: Mapped[int] = mapped_column(Integer, default=0)
+    security: Mapped[dict] = mapped_column(JSON, default=dict)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    projected_outbox_id: Mapped[int] = mapped_column(ForeignKey("outbox.id"), nullable=False)
+    projected_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class GraphLinkProjectionModel(Base):
     __tablename__ = "graph_link_projection"
     __table_args__ = (
