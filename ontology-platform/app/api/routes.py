@@ -372,10 +372,37 @@ def _visible_object_or_none(db: Session, rid: str, actor: Actor) -> ObjectOut | 
         raise
 
 
+def _visible_workbench_links(
+    db: Session,
+    rid: str,
+    actor: Actor,
+    direction: Literal["outgoing", "incoming"],
+) -> list[LinkModel]:
+    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
+        return []
+    visibility_filter: Any = visibility_clause
+    root_clause = LinkModel.from_rid == rid if direction == "outgoing" else LinkModel.to_rid == rid
+    related_join = (
+        ObjectModel.rid == LinkModel.to_rid if direction == "outgoing" else ObjectModel.rid == LinkModel.from_rid
+    )
+    rows = (
+        db.execute(
+            select(LinkModel)
+            .join(ObjectModel, related_join)
+            .where(root_clause, ObjectModel.deleted.is_(False), visibility_filter)
+            .order_by(LinkModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    return list(rows)
+
+
 def _visible_workbench_relationships(db: Session, rid: str, actor: Actor) -> dict[str, dict[str, list[dict[str, Any]]]]:
     relationships: dict[str, dict[str, list[dict[str, Any]]]] = {"outgoing": {}, "incoming": {}}
-    outgoing = db.execute(select(LinkModel).where(LinkModel.from_rid == rid).order_by(LinkModel.id)).scalars().all()
-    incoming = db.execute(select(LinkModel).where(LinkModel.to_rid == rid).order_by(LinkModel.id)).scalars().all()
+    outgoing = _visible_workbench_links(db, rid, actor, "outgoing")
+    incoming = _visible_workbench_links(db, rid, actor, "incoming")
     for link in outgoing:
         related = _visible_object_or_none(db, link.to_rid, actor)
         if related is not None:
@@ -504,13 +531,7 @@ def get_workbench_object_graph(rid: str, db: DbSession, actor: CurrentActor) -> 
     root = get_object(rid, db, actor)
     nodes: dict[str, dict[str, Any]] = {root.rid: _workbench_graph_node(root)}
     edges: list[dict[str, Any]] = []
-    links = (
-        db.execute(
-            select(LinkModel).where((LinkModel.from_rid == rid) | (LinkModel.to_rid == rid)).order_by(LinkModel.id)
-        )
-        .scalars()
-        .all()
-    )
+    links = _visible_workbench_links(db, rid, actor, "outgoing") + _visible_workbench_links(db, rid, actor, "incoming")
     for link in links:
         related_rid = link.to_rid if link.from_rid == rid else link.from_rid
         related = _visible_object_or_none(db, related_rid, actor)
@@ -753,12 +774,24 @@ def reject_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Actio
 REDACTED_RID = "[redacted-rid]"
 
 
+def _rid_visible_to_actor(db: Session, actor: Actor, rid: str) -> bool:
+    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
+        return False
+    visibility_filter: Any = visibility_clause
+    visible_rid = db.execute(
+        select(ObjectModel.rid)
+        .where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter)
+        .limit(1)
+    ).scalar_one_or_none()
+    return visible_rid is not None
+
+
 def _sanitize_rids_for_actor(db: Session, actor: Actor, value: Any) -> Any:
     if isinstance(value, str):
         if not value.startswith("ri."):
             return value
-        obj = db.get(ObjectModel, value)
-        if obj is None or policy.can_see_object(actor, obj.type, obj.security or {}):
+        if _rid_visible_to_actor(db, actor, value):
             return value
         return REDACTED_RID
     if isinstance(value, list):

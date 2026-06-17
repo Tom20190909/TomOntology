@@ -1,8 +1,8 @@
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.core import edit_engine
 from app.core.edits import modify
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models import LinkModel
 from tests.test_smoke import ALICE, BOB, client
 
@@ -70,6 +70,30 @@ def test_workbench_object_graph_returns_visible_cytoscape_elements() -> None:
         and edge["data"]["link_type"] == "accessedAsset"
         for edge in bob_body["edges"]
     )
+
+
+def test_workbench_relationship_views_do_not_fetch_hidden_neighbor_objects() -> None:
+    _ensure_zhangwei_crm_link()
+    statements: list[tuple[str, object]] = []
+
+    def capture_sql(_conn, _cursor, statement, parameters, _context, _executemany):
+        statements.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        assert client.get("/workbench/objects/ri.person.zhangwei", headers=ALICE).status_code == 200
+        assert client.get("/workbench/objects/ri.person.zhangwei/graph", headers=ALICE).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    unguarded_hidden_object_fetches = [
+        (statement, parameters)
+        for statement, parameters in statements
+        if "FROM obj" in statement
+        and {"ri.asset.crm", "ri.asset.vault"} & set(str(parameters).split("'"))
+        and "json_extract(obj.security" not in statement
+    ]
+    assert unguarded_hidden_object_fetches == []
 
 
 def test_workbench_object_page_returns_policy_safe_context() -> None:
