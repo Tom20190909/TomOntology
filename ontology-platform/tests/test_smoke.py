@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 
-from app.db import SessionLocal, init_db  # noqa: E402
+from app.db import SessionLocal, engine, init_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.seed.access_risk import seed  # noqa: E402
 
@@ -76,6 +77,26 @@ def test_objectset_pagination_uses_pushed_down_visibility(monkeypatch):
 
     assert result["total"] == 1
     assert {obj["rid"] for obj in result["objects"]} == {"ri.asset.wiki"}
+
+
+def test_objectset_does_not_fetch_full_property_json_for_redaction():
+    statements: list[str] = []
+
+    def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        result = client.post("/objectsets/query", json={"base_type": "Person", "pipeline": []}, headers=ALICE)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert result.status_code == 200
+    assert not [
+        statement
+        for statement in statements
+        if "SELECT obj.rid, obj.type, obj.primary_key, obj.properties," in statement
+    ]
 
 
 def test_object_links_do_not_leak_hidden_targets():

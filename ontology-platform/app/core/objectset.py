@@ -8,13 +8,17 @@ of evaluation —权限内生, not an application-layer afterthought.
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from typing import Any
+
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core import policy
 from app.core.tracing import tracer
 from app.models import LinkModel, ObjectModel, PropertyTypeModel
 from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
+
+ObjectSetItem = dict[str, Any]
 
 
 def _property_classifications(db: Session, object_type: str) -> dict[str, str]:
@@ -26,6 +30,51 @@ def _property_classifications(db: Session, object_type: str) -> dict[str, str]:
     return {k: c for k, c in rows}
 
 
+def _property_type_rows(db: Session, object_type: str) -> list[PropertyTypeModel]:
+    return list(
+        db.execute(select(PropertyTypeModel).where(PropertyTypeModel.object_type_key == object_type)).scalars().all()
+    )
+
+
+def _property_type(db: Session, object_type: str, prop: str) -> PropertyTypeModel | None:
+    return db.execute(
+        select(PropertyTypeModel).where(PropertyTypeModel.object_type_key == object_type, PropertyTypeModel.key == prop)
+    ).scalar_one_or_none()
+
+
+def _json_property_expr(prop: str, data_type: str):
+    expr = ObjectModel.properties[prop]
+    if data_type == "int":
+        return expr.as_integer()
+    if data_type == "float":
+        return expr.as_float()
+    if data_type == "bool":
+        return expr.as_boolean()
+    return expr.as_string()
+
+
+def _object_metadata_select():
+    return select(
+        ObjectModel.rid,
+        ObjectModel.type,
+        ObjectModel.primary_key,
+        ObjectModel.security,
+        ObjectModel.provenance,
+    )
+
+
+def _item_from_row(row: dict[str, Any]) -> ObjectSetItem:
+    security = dict(row["security"] or {"classification": "internal"})
+    security["effective_classification"] = security.get("classification", "internal")
+    return {
+        "rid": row["rid"],
+        "type": row["type"],
+        "primary_key": row["primary_key"],
+        "security": security,
+        "provenance": row["provenance"],
+    }
+
+
 def _links_of(db: Session, rid: str) -> dict[str, list[str]]:
     rows = db.execute(select(LinkModel.link_type, LinkModel.to_rid).where(LinkModel.from_rid == rid)).all()
     out: dict[str, list[str]] = {}
@@ -34,25 +83,44 @@ def _links_of(db: Session, rid: str) -> dict[str, list[str]]:
     return out
 
 
-def _visible_objects_by_rid(db: Session, rids: list[str], actor: Actor) -> dict[str, ObjectModel]:
+def _visible_objects_by_rid(db: Session, rids: list[str], actor: Actor) -> dict[str, ObjectSetItem]:
     if not rids:
         return {}
     visibility_clause = _visibility_clause(db, actor)
     if visibility_clause is False:
         return {}
 
-    rows = (
-        db.execute(
-            select(ObjectModel).where(
-                ObjectModel.rid.in_(rids),
-                ObjectModel.deleted.is_(False),
-                visibility_clause,
-            )
+    rows = db.execute(
+        _object_metadata_select().where(
+            ObjectModel.rid.in_(rids),
+            ObjectModel.deleted.is_(False),
+            visibility_clause,
         )
-        .scalars()
-        .all()
+    ).mappings()
+    return {str(row["rid"]): _item_from_row(dict(row)) for row in rows}
+
+
+def _derived_stub(item: ObjectSetItem) -> ObjectModel:
+    return ObjectModel(
+        rid=item["rid"],
+        type=item["type"],
+        primary_key=item["primary_key"],
+        properties={},
+        security=item["security"],
+        provenance=item["provenance"],
     )
-    return {row.rid: row for row in rows}
+
+
+def _derived_values(db: Session, item: ObjectSetItem) -> dict[str, tuple[object, str]]:
+    from app.ontology.functions import DERIVED
+
+    values: dict[str, tuple[object, str]] = {}
+    stub = _derived_stub(item)
+    for key, fn in DERIVED.items():
+        object_type, property_key = key.split(".", 1)
+        if object_type == item["type"]:
+            values[property_key] = fn(db, stub)
+    return values
 
 
 def _visible_links_of(db: Session, rid: str, actor: Actor) -> dict[str, list[str]]:
@@ -101,69 +169,119 @@ def _visibility_clause(db: Session, actor: Actor, object_type: str | None = None
     return predicate.to_sqlalchemy(db.get_bind().dialect.name)
 
 
-def _base(db: Session, object_type: str, actor: Actor) -> list[dict]:
+def _base(db: Session, object_type: str, actor: Actor) -> list[ObjectSetItem]:
     visibility_clause = _visibility_clause(db, actor, object_type)
     if visibility_clause is False:
         return []
 
-    rows = (
-        db.execute(
-            select(ObjectModel).where(
-                ObjectModel.type == object_type,
-                ObjectModel.deleted.is_(False),
-                visibility_clause,
-            )
+    rows = db.execute(
+        _object_metadata_select().where(
+            ObjectModel.type == object_type,
+            ObjectModel.deleted.is_(False),
+            visibility_clause,
         )
-        .scalars()
-        .all()
-    )
-    return [_materialize(db, o) for o in rows]
+    ).mappings()
+    return [_item_from_row(dict(row)) for row in rows]
 
 
 def _item_property_classification(db: Session, item: dict, prop: str) -> str:
-    prop_classes = _property_classifications(db, item["type"])
-    prop_classes.update(item["security"].get("derived_classifications", {}))
-    return prop_classes.get(prop, "internal")
+    prop_type = _property_type(db, item["type"], prop)
+    if prop_type is not None:
+        return prop_type.classification
+    return "internal"
 
 
-def _apply_filter(db: Session, items: list[dict], args: dict, actor: Actor) -> list[dict]:
+def _operator_clause(expr, operator: str, value: Any):
+    if operator == "eq":
+        return expr == value
+    if operator == "neq":
+        return or_(expr.is_(None), expr != value)
+    if operator == "gt":
+        return expr > value
+    if operator == "lt":
+        return expr < value
+    if operator == "contains":
+        return cast(expr, String).contains(str(value))
+    return False
+
+
+def _matches_operator(actual: object, operator: str, value: object) -> bool:
+    if operator == "eq":
+        return actual == value
+    if operator == "neq":
+        return actual != value
+    if operator == "gt":
+        return actual is not None and actual > value  # type: ignore[operator]
+    if operator == "lt":
+        return actual is not None and actual < value  # type: ignore[operator]
+    if operator == "contains":
+        return actual is not None and str(value) in str(actual)
+    return False
+
+
+def _apply_filter(db: Session, items: list[ObjectSetItem], args: dict, actor: Actor) -> list[ObjectSetItem]:
     prop, operator, value = args.get("property"), args.get("operator", "eq"), args.get("value")
     if not isinstance(prop, str):
         return []
-    out = []
-    for it in items:
-        if not policy.can_read_classification(actor, _item_property_classification(db, it, prop)):
+    matched_rids: set[str] = set()
+    for object_type in {item["type"] for item in items}:
+        prop_type = _property_type(db, object_type, prop)
+        if prop_type is None or not policy.can_read_classification(actor, prop_type.classification):
             continue
-        actual = it["properties"].get(prop)
-        if operator == "eq" and actual == value:
-            out.append(it)
-        elif operator == "neq" and actual != value:
-            out.append(it)
-        elif operator == "gt" and actual is not None and actual > value:
-            out.append(it)
-        elif operator == "lt" and actual is not None and actual < value:
-            out.append(it)
-        elif operator == "contains" and actual is not None and str(value) in str(actual):
-            out.append(it)
-    return out
+        type_items = [item for item in items if item["type"] == object_type]
+        if prop_type.write_mode == "derived":
+            for item in type_items:
+                derived = _derived_values(db, item).get(prop)
+                if derived is not None and _matches_operator(derived[0], str(operator), value):
+                    matched_rids.add(str(item["rid"]))
+            continue
+        clause = _operator_clause(_json_property_expr(prop, prop_type.data_type), str(operator), value)
+        if clause is False:
+            continue
+        matched_rids.update(
+            db.execute(
+                select(ObjectModel.rid).where(
+                    ObjectModel.rid.in_([item["rid"] for item in type_items]),
+                    clause,
+                )
+            ).scalars()
+        )
+    return [item for item in items if item["rid"] in matched_rids]
 
 
-def _apply_search(db: Session, items: list[dict], args: dict, actor: Actor) -> list[dict]:
+def _apply_search(db: Session, items: list[ObjectSetItem], args: dict, actor: Actor) -> list[ObjectSetItem]:
     """Naive full-text fallback. Production routes this to the OpenSearch projection."""
     q = str(args.get("query", "")).lower()
     if not q:
         return items
-    matched = []
-    for it in items:
-        prop_classes = _property_classifications(db, it["type"])
-        prop_classes.update(it["security"].get("derived_classifications", {}))
-        visible_props, _ = policy.redact_properties(actor, it["properties"], prop_classes)
-        if q in str(visible_props).lower():
-            matched.append(it)
-    return matched
+    matched_rids: set[str] = set()
+    for object_type in {item["type"] for item in items}:
+        type_items = [item for item in items if item["type"] == object_type]
+        visible_props = [
+            row
+            for row in _property_type_rows(db, object_type)
+            if row.write_mode != "derived" and policy.can_read_classification(actor, row.classification)
+        ]
+        search_clauses = [
+            func.lower(cast(_json_property_expr(row.key, row.data_type), String)).contains(q) for row in visible_props
+        ]
+        if search_clauses:
+            matched_rids.update(
+                db.execute(
+                    select(ObjectModel.rid).where(
+                        ObjectModel.rid.in_([item["rid"] for item in type_items]),
+                        or_(*search_clauses),
+                    )
+                ).scalars()
+            )
+        for item in type_items:
+            for value, classification in _derived_values(db, item).values():
+                if policy.can_read_classification(actor, classification) and q in str(value).lower():
+                    matched_rids.add(str(item["rid"]))
+    return [item for item in items if item["rid"] in matched_rids]
 
 
-def _apply_traverse(db: Session, items: list[dict], args: dict, actor: Actor) -> list[dict]:
+def _apply_traverse(db: Session, items: list[ObjectSetItem], args: dict, actor: Actor) -> list[ObjectSetItem]:
     """searchAround / pivotTo: follow a link to a new set of objects (deduped)."""
     link_type = args.get("linkType")
     if not isinstance(link_type, str):
@@ -179,8 +297,55 @@ def _apply_traverse(db: Session, items: list[dict], args: dict, actor: Actor) ->
     if not target_rids:
         return []
 
-    by_rid = {rid: _materialize(db, target) for rid, target in _visible_objects_by_rid(db, target_rids, actor).items()}
+    by_rid = _visible_objects_by_rid(db, target_rids, actor)
     return [by_rid[rid] for rid in target_rids if rid in by_rid]
+
+
+def _visible_stored_properties(
+    db: Session,
+    item: ObjectSetItem,
+    actor: Actor,
+    property_rows: list[PropertyTypeModel],
+) -> tuple[dict[str, Any], int]:
+    visible_rows = [
+        row
+        for row in property_rows
+        if row.write_mode != "derived" and policy.can_read_classification(actor, row.classification)
+    ]
+    redactions = sum(
+        1
+        for row in property_rows
+        if row.write_mode != "derived" and not policy.can_read_classification(actor, row.classification)
+    )
+    if not visible_rows:
+        return {}, redactions
+
+    columns = [
+        _json_property_expr(row.key, row.data_type).label(f"prop_{index}") for index, row in enumerate(visible_rows)
+    ]
+    values = db.execute(select(*columns).where(ObjectModel.rid == item["rid"])).one()
+    properties: dict[str, Any] = {}
+    for row, value in zip(visible_rows, values, strict=False):
+        if value is not None:
+            properties[row.key] = value
+    return properties, redactions
+
+
+def _visible_properties_and_security(
+    db: Session, item: ObjectSetItem, actor: Actor
+) -> tuple[dict[str, Any], int, dict[str, Any]]:
+    property_rows = _property_type_rows(db, item["type"])
+    properties, redactions = _visible_stored_properties(db, item, actor, property_rows)
+    security = dict(item["security"])
+    derived_levels: dict[str, str] = {}
+    for property_key, (value, classification) in _derived_values(db, item).items():
+        derived_levels[property_key] = classification
+        if policy.can_read_classification(actor, classification):
+            properties[property_key] = value
+        else:
+            redactions += 1
+    security["derived_classifications"] = derived_levels
+    return properties, redactions, security
 
 
 def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Actor, limit: int) -> ObjectSetResult:
@@ -203,9 +368,7 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
         for it in items:
             if len(visible) >= limit:
                 break
-            prop_classes = _property_classifications(db, it["type"])
-            prop_classes.update(it["security"].get("derived_classifications", {}))  # computed high-water
-            props, redactions = policy.redact_properties(actor, it["properties"], prop_classes)
+            props, redactions, security = _visible_properties_and_security(db, it, actor)
             total_redactions += redactions
             visible.append(
                 ObjectOut(
@@ -214,7 +377,7 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
                     primary_key=it["primary_key"],
                     properties=props,
                     links=_visible_links_of(db, it["rid"], actor),
-                    security=it["security"],
+                    security=security,
                     provenance=it["provenance"],
                 )
             )
