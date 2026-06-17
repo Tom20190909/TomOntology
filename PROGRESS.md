@@ -60,6 +60,16 @@
 - Policy coverage gate is in `make check` and exercises permit+forbid cases for every current MVP object/property.
 - Phase 2.5 DoD status: closed for scaffold/integration-test level. Next step: wait for confirmation before Phase 3.
 
+## Current Milestone: Phase 3 - Action Plane and Controlled Writeback
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| P3.1 Action standard chain productionization | todo | Action -> Function -> Edits -> Apply has validation, dry-run simulation, approval, idempotency, compensation as inverse Edits, immutable audit, and no direct writes | Start by adding compensation metadata for applied Edits |
+| P3.2 Approval routing API | todo | Sensitive targets enter an approval route; approval decision is auditable; approved action executes with idempotency and policy context | Start after P3.1 |
+| P3.3 IAM writeback adapter | todo | At least one source-system writeback adapter consumes confirmed Edits for `asset.revoke_access` in Approval-Gated mode and verifies source state | Start after P3.2 |
+| P3.4 Impact preview and execution status | todo | Users can see pre-execution diff and post-execution status/audit from backend APIs; frontend remains later unless requested | Start after P3.3 |
+| P3.5 Writeback reconciliation and failure compensation | todo | Failed writeback can be compensated with inverse Edits; reconciliation detects no drift after success | Start after P3.4 |
+
 ## Working Rules
 
 - One green increment equals one commit.
