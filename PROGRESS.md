@@ -21,7 +21,7 @@
 | S6 OpenTelemetry spans | done | `objectset.evaluate`, `policy.decide`, `action.invoke`, and `edit.apply` emit spans | Done: key runtime paths emit OpenTelemetry spans and a trace smoke test verifies span names |
 | S7 CI | done | GitHub Actions runs `make check` and Alembic migration dry-run on PR | Done: GitHub Actions installs Python 3.12 dependencies, runs `make check`, and renders PostgreSQL Alembic SQL via `make alembic-dry-run` |
 
-## Current Milestone: Phase 2 - Data Mapping and Entity Resolution
+## Completed Milestone: Phase 2 - Data Mapping and Entity Resolution
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
@@ -42,7 +42,15 @@
 - JDBC runtime gap closed: PostgreSQL JDBC sources now execute read-only SELECT pulls through SQLAlchemy using `auth_ref` secret resolution, then land rows via `source.land_raw_batch` Action/Edit/Outbox without inline credentials.
 - Property provenance gap closed: mapping specs are append-only records keyed by mapping hash; property provenance includes per-property mapping expression, write_mode, classification, confidence, source, raw batch/row, quality decision, and materialization time.
 - Phase 2 DoD status: closed for scaffold/integration-test level. Real production readiness still requires live HR/Asset/Audit source credentials and a non-env secret manager binding, which belongs to deployment configuration rather than core abstractions.
-- Next step: enter Phase 2.5 security hardening after user confirmation.
+- Next step: Phase 2.5 security hardening.
+
+## Current Milestone: Phase 2.5 - Security Hardening
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| P2.5.1 High-water propagation to projections and aggregates | doing | Search/graph/vector projections and aggregate surfaces carry high-water classifications; aggregates cannot reveal unauthorized detail | Start with object search projection carrying derived values and per-property classifications |
+| P2.5.2 Predicate pushdown and decision cache | todo | No fetch-then-filter; PostgreSQL RLS/OpenSearch token filter semantics are covered; pagination remains correct; cache hit metrics exist | Start after P2.5.1 |
+| P2.5.3 Policy test suite gate | todo | Each object/property has permit+forbid tests; merge gate fails without policy coverage | Start after P2.5.2 |
 
 ## Working Rules
 
