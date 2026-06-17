@@ -140,7 +140,7 @@
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
-| P6.1 Multi-tenant foundation and ontology package marketplace | todo | Tenant isolation is explicit; ontology packages can be installed and versioned without crossing tenant boundaries | Start with tenant registry and package install metadata, then wire tenant-scoped package visibility into ontology APIs |
+| P6.1 Multi-tenant foundation and ontology package marketplace | doing | Tenant isolation is explicit; ontology packages can be installed and versioned without crossing tenant boundaries | Start with tenant registry and package install metadata, then wire tenant-scoped package visibility into ontology APIs |
 | P6.2 Branch development, impact analysis, and expand-migrate-contract merge | todo | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Start after tenant/package metadata establishes package ownership boundaries |
 | P6.3 Advanced entity resolution with probabilistic and graph context | todo | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Start after branch/impact metadata can track ER rule versions |
 | P6.4 Large-scale graph projections and traversal gates | todo | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Start after ER graph context uses projection metadata |
