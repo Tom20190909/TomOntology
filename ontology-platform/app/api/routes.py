@@ -591,6 +591,14 @@ def _workbench_objectset_accessible(row: WorkbenchObjectSetModel, actor: Actor) 
     return row.owner == actor.id or actor.id in [str(item) for item in (row.shared_with or [])]
 
 
+def _workbench_objectset_owned_by_actor(db: Session, key: str, actor: Actor) -> WorkbenchObjectSetModel | None:
+    return db.execute(
+        select(WorkbenchObjectSetModel)
+        .where(WorkbenchObjectSetModel.owner == actor.id, WorkbenchObjectSetModel.key == key)
+        .limit(1)
+    ).scalar_one_or_none()
+
+
 def _workbench_objectset_out(db: Session, row: WorkbenchObjectSetModel, actor: Actor) -> WorkbenchObjectSetOut:
     pipeline = [ObjectSetOp.model_validate(step) for step in row.pipeline]
     result = objectset.evaluate(db, row.base_type, pipeline, actor, limit=100)
@@ -608,10 +616,14 @@ def _workbench_objectset_out(db: Session, row: WorkbenchObjectSetModel, actor: A
 
 
 def _workbench_objectset_or_404(db: Session, key: str, actor: Actor) -> WorkbenchObjectSetModel:
-    row = db.get(WorkbenchObjectSetModel, key)
-    if row is None or not _workbench_objectset_accessible(row, actor):
-        raise HTTPException(404, "workbench objectset not found")
-    return row
+    owned = _workbench_objectset_owned_by_actor(db, key, actor)
+    if owned is not None:
+        return owned
+    rows = db.execute(select(WorkbenchObjectSetModel).where(WorkbenchObjectSetModel.key == key)).scalars().all()
+    for row in rows:
+        if actor.id in [str(item) for item in (row.shared_with or [])]:
+            return row
+    raise HTTPException(404, "workbench objectset not found")
 
 
 @router.post(
@@ -624,7 +636,7 @@ def create_workbench_objectset(
     db: DbSession,
     actor: CurrentActor,
 ) -> WorkbenchObjectSetOut:
-    if db.get(WorkbenchObjectSetModel, req.key) is not None:
+    if _workbench_objectset_owned_by_actor(db, req.key, actor) is not None:
         raise HTTPException(409, "workbench objectset already exists")
     if db.get(ObjectTypeModel, req.base_type) is None:
         raise HTTPException(404, "object type not found")
@@ -668,11 +680,9 @@ def share_workbench_objectset(
     db: DbSession,
     actor: CurrentActor,
 ) -> WorkbenchObjectSetOut:
-    row = db.get(WorkbenchObjectSetModel, key)
+    row = _workbench_objectset_owned_by_actor(db, key, actor)
     if row is None:
         raise HTTPException(404, "workbench objectset not found")
-    if row.owner != actor.id:
-        raise HTTPException(403, "only the owner can share this workbench objectset")
     row.shared_with = sorted({str(item) for item in req.shared_with if str(item) and str(item) != row.owner})
     row.updated_at = dt.datetime.now(dt.UTC)
     db.commit()

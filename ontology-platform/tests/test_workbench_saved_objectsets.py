@@ -50,10 +50,49 @@ def test_workbench_saved_objectset_share_reopens_under_recipient_policy() -> Non
     assert shared.json()["shared_with"] == ["bob"]
     assert bob_reopened.status_code == 200
     assert bob_listed.status_code == 200
-    assert bob_reshare.status_code == 403
+    assert bob_reshare.status_code == 404
     bob_names = {obj["properties"]["name"] for obj in bob_reopened.json()["result"]["objects"]}
     assert {"CRM Prod", "Secret Vault", "Internal Wiki"} <= bob_names
     assert any(item["key"] == key for item in bob_listed.json()["objectsets"])
+
+
+def test_workbench_objectset_keys_do_not_leak_across_owners() -> None:
+    key = f"shared.key.{uuid.uuid4().hex}"
+    payload = {
+        "key": key,
+        "display_name": "Owner-scoped key",
+        "base_type": "Asset",
+        "pipeline": [],
+    }
+
+    alice_created = client.post("/workbench/objectsets", json=payload, headers=ALICE)
+    bob_created = client.post("/workbench/objectsets", json=payload, headers=BOB)
+    bob_share_probe = client.post(f"/workbench/objectsets/{key}/share", json={"shared_with": []}, headers=BOB)
+
+    assert alice_created.status_code == 201
+    assert bob_created.status_code == 201
+    assert bob_share_probe.status_code == 200
+
+
+def test_workbench_share_does_not_reveal_unshared_foreign_key() -> None:
+    key = f"alice.private.{uuid.uuid4().hex}"
+    payload = {
+        "key": key,
+        "display_name": "Alice private set",
+        "base_type": "Asset",
+        "pipeline": [],
+    }
+
+    assert client.post("/workbench/objectsets", json=payload, headers=ALICE).status_code == 201
+    bob_share_probe = client.post(f"/workbench/objectsets/{key}/share", json={"shared_with": []}, headers=BOB)
+    missing_share_probe = client.post(
+        f"/workbench/objectsets/{key}.missing/share",
+        json={"shared_with": []},
+        headers=BOB,
+    )
+
+    assert bob_share_probe.status_code == 404
+    assert missing_share_probe.status_code == 404
 
 
 def test_workbench_saved_objectset_batch_action_preview_is_controlled() -> None:

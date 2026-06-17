@@ -26,7 +26,8 @@ def _json_type() -> sa.types.TypeEngine[object]:
 def upgrade() -> None:
     op.create_table(
         "workbench_objectset",
-        sa.Column("key", sa.String(length=128), primary_key=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
+        sa.Column("key", sa.String(length=128), nullable=False),
         sa.Column("display_name", sa.String(length=256), nullable=False),
         sa.Column("owner", sa.String(length=128), nullable=False),
         sa.Column("base_type", sa.String(length=128), nullable=False),
@@ -35,6 +36,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.ForeignKeyConstraint(["base_type"], ["object_type.key"]),
+        sa.UniqueConstraint("owner", "key", name="uq_workbench_objectset_owner_key"),
     )
     op.create_index("ix_workbench_objectset_owner", "workbench_objectset", ["owner"])
 

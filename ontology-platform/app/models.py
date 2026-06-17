@@ -395,9 +395,13 @@ class ObjectSetSubscriptionModel(Base):
 
 class WorkbenchObjectSetModel(Base):
     __tablename__ = "workbench_objectset"
-    __table_args__ = (Index("ix_workbench_objectset_owner", "owner"),)
+    __table_args__ = (
+        UniqueConstraint("owner", "key", name="uq_workbench_objectset_owner_key"),
+        Index("ix_workbench_objectset_owner", "owner"),
+    )
 
-    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(128), nullable=False)
     display_name: Mapped[str] = mapped_column(String(256), nullable=False)
     owner: Mapped[str] = mapped_column(String(128), nullable=False)
     base_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), nullable=False)
