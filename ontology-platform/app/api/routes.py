@@ -60,6 +60,7 @@ from app.schemas import (
     RawBatchOut,
     SourceCreate,
     SourceOut,
+    WorkbenchActionConsolePreview,
     WorkbenchBatchActionPreview,
     WorkbenchCommentCreate,
     WorkbenchObjectSetCreate,
@@ -876,6 +877,38 @@ def export_workbench_alert_report(alert_id: int, db: DbSession, actor: CurrentAc
         "alert": _workbench_alert_out(db, alert, obj),
         "object": obj.model_dump(),
         "comments": _workbench_alert_comments(db, alert),
+    }
+
+
+@router.post("/workbench/action-console/alerts/{alert_id}/actions/{action_key}/preview")
+def preview_action_console_alert_action(
+    alert_id: int,
+    action_key: str,
+    req: WorkbenchActionConsolePreview,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    alert, obj = _visible_alert_with_object_or_404(db, alert_id, actor)
+    action = db.get(ActionTypeModel, action_key)
+    if action is None:
+        raise HTTPException(404, "action type not found")
+    if action.target_type != obj.type:
+        raise HTTPException(400, "action target type does not match alert object")
+    if not policy.can_perform_action(actor, action.key):
+        raise HTTPException(403, "actor lacks permission for this action")
+    rid_input = _RID_INPUT_BY_TARGET_TYPE.get(action.target_type, f"{action.target_type.lower()}_rid")
+    action_input = dict(req.input_overrides)
+    action_input[rid_input] = obj.rid
+    preview = action_runtime.invoke(
+        db,
+        action,
+        actor,
+        ActionInvoke(input=action_input, purpose=req.purpose, dry_run=True, approve=False),
+    )
+    return {
+        "alert": _workbench_alert_out(db, alert, obj),
+        "object": obj.model_dump(),
+        "action": preview.model_dump(),
     }
 
 

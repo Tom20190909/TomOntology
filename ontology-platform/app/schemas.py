@@ -203,6 +203,11 @@ class WorkbenchBatchActionPreview(BaseModel):
     limit: int = Field(100, ge=1, le=100)
 
 
+class WorkbenchActionConsolePreview(BaseModel):
+    purpose: str | None = "workbench_action_console"
+    input_overrides: dict[str, Any] = {}
+
+
 class WorkbenchCommentCreate(BaseModel):
     body: str = Field(..., min_length=1, max_length=4000)
 
