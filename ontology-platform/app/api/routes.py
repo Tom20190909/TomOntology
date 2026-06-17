@@ -739,11 +739,42 @@ def preview_workbench_objectset_batch_action(
     }
 
 
-def _alert_visible_to_actor(db: Session, alert: AlertEventModel, actor: Actor) -> ObjectOut | None:
-    subscription = db.get(ObjectSetSubscriptionModel, alert.subscription_key)
-    if subscription is None or subscription.owner != actor.id:
+def _safe_alert_payload(alert: AlertEventModel) -> dict[str, str]:
+    return {"object_rid": alert.object_rid, "object_type": alert.object_type}
+
+
+def _visible_alert_query(db: Session, actor: Actor):
+    visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
         return None
-    return _visible_object_or_none(db, alert.object_rid, actor)
+    visibility_filter: Any = visibility_clause
+    return (
+        select(AlertEventModel)
+        .join(ObjectSetSubscriptionModel, ObjectSetSubscriptionModel.key == AlertEventModel.subscription_key)
+        .join(ObjectModel, ObjectModel.rid == AlertEventModel.object_rid)
+        .where(
+            ObjectSetSubscriptionModel.owner == actor.id,
+            ObjectModel.deleted.is_(False),
+            visibility_filter,
+        )
+    )
+
+
+def _visible_alert_with_object_or_404(
+    db: Session,
+    alert_id: int,
+    actor: Actor,
+) -> tuple[AlertEventModel, ObjectOut]:
+    query = _visible_alert_query(db, actor)
+    if query is None:
+        raise HTTPException(404, "alert not found")
+    alert = db.execute(query.where(AlertEventModel.id == alert_id).limit(1)).scalar_one_or_none()
+    if alert is None:
+        raise HTTPException(404, "alert not found")
+    obj = _visible_object_or_none(db, alert.object_rid, actor)
+    if obj is None:
+        raise HTTPException(404, "alert not found")
+    return alert, obj
 
 
 def _workbench_alert_out(db: Session, alert: AlertEventModel, obj: ObjectOut) -> dict[str, Any]:
@@ -753,7 +784,7 @@ def _workbench_alert_out(db: Session, alert: AlertEventModel, obj: ObjectOut) ->
         "object_rid": alert.object_rid,
         "object_type": alert.object_type,
         "status": alert.status,
-        "payload": alert.payload,
+        "payload": _safe_alert_payload(alert),
         "created_at": alert.created_at.isoformat(),
         "object": obj.model_dump(),
     }
@@ -766,10 +797,12 @@ def list_workbench_alerts(
     status_filter: str = "queued",
     limit: int = 50,
 ) -> dict[str, Any]:
+    query = _visible_alert_query(db, actor)
+    if query is None:
+        return {"alerts": []}
     rows = (
         db.execute(
-            select(AlertEventModel)
-            .where(AlertEventModel.status == status_filter)
+            query.where(AlertEventModel.status == status_filter)
             .order_by(AlertEventModel.created_at.desc(), AlertEventModel.id.desc())
             .limit(max(1, min(limit, 100)))
         )
@@ -778,7 +811,7 @@ def list_workbench_alerts(
     )
     alerts: list[dict[str, Any]] = []
     for alert in rows:
-        obj = _alert_visible_to_actor(db, alert, actor)
+        obj = _visible_object_or_none(db, alert.object_rid, actor)
         if obj is not None:
             alerts.append(_workbench_alert_out(db, alert, obj))
     return {"alerts": alerts}
@@ -786,9 +819,7 @@ def list_workbench_alerts(
 
 @router.post("/workbench/alerts/{alert_id}/triage")
 def triage_workbench_alert(alert_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
-    alert = db.get(AlertEventModel, alert_id)
-    if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
-        raise HTTPException(404, "alert not found")
+    alert, _ = _visible_alert_with_object_or_404(db, alert_id, actor)
     alert.status = "triaged"
     db.commit()
     db.refresh(alert)
@@ -811,9 +842,7 @@ def create_workbench_alert_comment(
     db: DbSession,
     actor: CurrentActor,
 ) -> dict[str, Any]:
-    alert = db.get(AlertEventModel, alert_id)
-    if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
-        raise HTTPException(404, "alert not found")
+    alert, _ = _visible_alert_with_object_or_404(db, alert_id, actor)
     comment = WorkbenchCommentModel(alert_id=alert.id, author=actor.id, body=req.body)
     db.add(comment)
     db.commit()
@@ -823,9 +852,7 @@ def create_workbench_alert_comment(
 
 @router.get("/workbench/alerts/{alert_id}/comments")
 def list_workbench_alert_comments(alert_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
-    alert = db.get(AlertEventModel, alert_id)
-    if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
-        raise HTTPException(404, "alert not found")
+    alert, _ = _visible_alert_with_object_or_404(db, alert_id, actor)
     return {"comments": _workbench_alert_comments(db, alert)}
 
 
@@ -844,12 +871,7 @@ def _workbench_alert_comments(db: Session, alert: AlertEventModel) -> list[dict[
 
 @router.get("/workbench/alerts/{alert_id}/report")
 def export_workbench_alert_report(alert_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
-    alert = db.get(AlertEventModel, alert_id)
-    if alert is None:
-        raise HTTPException(404, "alert not found")
-    obj = _alert_visible_to_actor(db, alert, actor)
-    if obj is None:
-        raise HTTPException(404, "alert not found")
+    alert, obj = _visible_alert_with_object_or_404(db, alert_id, actor)
     return {
         "alert": _workbench_alert_out(db, alert, obj),
         "object": obj.model_dump(),

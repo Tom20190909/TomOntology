@@ -41,7 +41,7 @@ def test_workbench_alert_queue_lists_and_triages_owned_visible_alerts() -> None:
     assert alice_probe.status_code == 404
     assert bob_queue.status_code == 200
     assert bob_triage.status_code == 200
-    assert alice_queue.json()["alerts"] == []
+    assert all(item["id"] != alert.id for item in alice_queue.json()["alerts"])
     assert any(
         item["id"] == alert.id and item["object"]["rid"] == "ri.asset.crm" for item in bob_queue.json()["alerts"]
     )
@@ -148,3 +148,61 @@ def test_workbench_alert_report_exports_visible_context_and_comments() -> None:
             "alert_id": alert.id,
         }
     ]
+
+
+def test_workbench_alert_queue_pushes_down_owner_and_redacts_payload() -> None:
+    with SessionLocal() as db:
+        db.add(
+            ObjectSetSubscriptionModel(
+                key="alice.workbench.crowdout",
+                display_name="Alice crowdout",
+                owner="alice",
+                base_type="Asset",
+                pipeline=[],
+                actor=USERS["alice"].model_dump(),
+            )
+        )
+        db.add(
+            ObjectSetSubscriptionModel(
+                key="bob.workbench.safe-payload",
+                display_name="Bob safe payload",
+                owner="bob",
+                base_type="Asset",
+                pipeline=[],
+                actor=USERS["bob"].model_dump(),
+            )
+        )
+        db.add(
+            AlertEventModel(
+                subscription_key="bob.workbench.safe-payload",
+                object_rid="ri.asset.crm",
+                object_type="Asset",
+                payload={
+                    "object_rid": "ri.asset.crm",
+                    "object_type": "Asset",
+                    "hidden": "salaryBand B4",
+                },
+            )
+        )
+        db.add(
+            AlertEventModel(
+                subscription_key="alice.workbench.crowdout",
+                object_rid="ri.asset.wiki",
+                object_type="Asset",
+                payload={"object_rid": "ri.asset.wiki", "object_type": "Asset"},
+            )
+        )
+        db.commit()
+        bob_alert = db.execute(
+            select(AlertEventModel).where(AlertEventModel.subscription_key == "bob.workbench.safe-payload")
+        ).scalar_one()
+
+    queue = client.get("/workbench/alerts", params={"limit": 1}, headers=BOB)
+    report = client.get(f"/workbench/alerts/{bob_alert.id}/report", headers=BOB)
+
+    assert queue.status_code == 200
+    assert report.status_code == 200
+    assert [alert["id"] for alert in queue.json()["alerts"]] == [bob_alert.id]
+    assert queue.json()["alerts"][0]["payload"] == {"object_rid": "ri.asset.crm", "object_type": "Asset"}
+    assert report.json()["alert"]["payload"] == {"object_rid": "ri.asset.crm", "object_type": "Asset"}
+    assert "salaryBand B4" not in str(report.json())
