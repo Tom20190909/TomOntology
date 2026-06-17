@@ -38,6 +38,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "audit_log",
         "outbox",
         "source_registry",
+        "mapping_spec",
         "raw_batch",
         "raw_row",
         "raw_quality_decision",
@@ -155,6 +156,9 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "REVOKE UPDATE, DELETE ON audit_log FROM PUBLIC" in rendered
     assert "CREATE TRIGGER audit_log_no_update_delete" in rendered
     assert "CREATE TABLE source_registry" in rendered
+    assert "CREATE TABLE mapping_spec" in rendered
+    assert "REVOKE UPDATE, DELETE ON mapping_spec FROM PUBLIC" in rendered
+    assert "CREATE TRIGGER mapping_spec_no_update_delete" in rendered
     assert "CREATE TABLE raw_batch" in rendered
     assert "CREATE TABLE raw_row" in rendered
     assert "REVOKE UPDATE, DELETE ON raw_batch, raw_row FROM PUBLIC" in rendered

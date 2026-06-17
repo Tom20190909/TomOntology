@@ -130,6 +130,21 @@ class SourceRegistryModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class MappingSpecModel(Base):
+    __tablename__ = "mapping_spec"
+    __table_args__ = (
+        Index("ix_mapping_spec_mapping_id", "mapping_id"),
+        Index("ix_mapping_spec_source_key", "source_key"),
+    )
+
+    mapping_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mapping_id: Mapped[str] = mapped_column(String(128))
+    source_key: Mapped[str] = mapped_column(ForeignKey("source_registry.key"), nullable=False)
+    target_type: Mapped[str] = mapped_column(ForeignKey("object_type.key"), nullable=False)
+    spec: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class RawBatchModel(Base):
     __tablename__ = "raw_batch"
     __table_args__ = (

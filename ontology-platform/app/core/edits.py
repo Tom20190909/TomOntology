@@ -18,6 +18,7 @@ EditOp = Literal[
     "unlink",
     "delete",
     "register_source",
+    "record_mapping_spec",
     "land_raw_batch",
     "record_quality_decisions",
     "record_er_candidates",
@@ -48,6 +49,12 @@ class Edit(BaseModel):
     display_name: str | None = None
     config: dict[str, Any] = {}
     classification: str | None = None
+    # mapping registry
+    mapping_id: str | None = None
+    mapping_hash: str | None = None
+    mapping_source: str | None = None
+    mapping_target_type: str | None = None
+    mapping_spec: dict[str, Any] = {}
     # raw landing
     batch_key: str | None = None
     source_version: int | None = None
@@ -113,6 +120,23 @@ def register_source(
         display_name=display_name,
         config=config,
         classification=classification,
+    )
+
+
+def record_mapping_spec(
+    mapping_id: str,
+    mapping_hash: str,
+    source_key: str,
+    target_type: str,
+    spec: dict[str, Any],
+) -> Edit:
+    return Edit(
+        op="record_mapping_spec",
+        mapping_id=mapping_id,
+        mapping_hash=mapping_hash,
+        mapping_source=source_key,
+        mapping_target_type=target_type,
+        mapping_spec=spec,
     )
 
 

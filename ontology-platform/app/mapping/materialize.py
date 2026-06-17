@@ -14,6 +14,7 @@ from app.core.edits import Edit
 from app.core.policy import high_water_mark
 from app.mapping.validate import MappingValidationError, validate_mapping
 from app.models import (
+    MappingSpecModel,
     ObjectModel,
     PropertyTypeModel,
     RawBatchModel,
@@ -50,6 +51,8 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
     source = db.get(SourceRegistryModel, batch.source_key)
     source_classification = source.classification if source is not None else "internal"
     mapping_hash = _mapping_hash(mapping)
+    mapping_spec = _mapping_spec(mapping)
+    target_type = str(mapping["target_type"])
 
     edits: list[Edit] = []
     er_candidates: list[dict[str, Any]] = []
@@ -65,13 +68,13 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
 
         primary_key = _extract_mapping(row.data, mapping["primary_key"], require_values=True)
         properties = _extract_properties(row.data, mapping.get("properties", {}))
-        primary_match = _find_object_by_primary_key(db, str(mapping["target_type"]), primary_key)
+        primary_match = _find_object_by_primary_key(db, target_type, primary_key)
         if primary_match is not None:
             if _properties_match(primary_match, properties):
                 continue
             raise ValueError(f"strong identity conflict: {primary_match.rid}")
 
-        rid = _deterministic_rid(str(mapping["target_type"]), primary_key)
+        rid = _deterministic_rid(target_type, primary_key)
         existing = db.get(ObjectModel, rid)
         if existing is not None:
             if existing.primary_key == primary_key and _properties_match(existing, properties):
@@ -80,7 +83,7 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
 
         edits.append(
             E.create(
-                str(mapping["target_type"]),
+                target_type,
                 primary_key=primary_key,
                 properties=properties,
                 security={"classification": _object_classification(db, source_classification, mapping)},
@@ -98,7 +101,6 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
                 rid=rid,
             )
         )
-        target_type = str(mapping["target_type"])
         er_candidates.extend(_weak_email_candidates(db, target_type, primary_key, properties, rid, pending_creates))
         pending_creates.append(
             {
@@ -107,6 +109,11 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
                 "primary_key": primary_key,
                 "properties": properties,
             }
+        )
+    if edits and db.get(MappingSpecModel, mapping_hash) is None:
+        edits.insert(
+            0,
+            E.record_mapping_spec(str(mapping["id"]), mapping_hash, batch.source_key, target_type, mapping_spec),
         )
     if er_candidates:
         edits.append(E.record_er_candidates(er_candidates))
@@ -247,6 +254,10 @@ def _deterministic_rid(target_type: str, primary_key: dict[str, Any]) -> str:
 def _mapping_hash(mapping: dict[str, Any]) -> str:
     raw = json.dumps(mapping, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _mapping_spec(mapping: dict[str, Any]) -> dict[str, Any]:
+    return json.loads(json.dumps(mapping, sort_keys=True, default=str))
 
 
 def _object_classification(db: Session, source_classification: str, mapping: dict[str, Any]) -> str:

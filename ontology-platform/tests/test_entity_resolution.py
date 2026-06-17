@@ -98,8 +98,12 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
     )
 
     assert response.json()["status"] == "applied"
-    assert [edit["op"] for edit in response.json()["edits"]] == ["create", "record_er_candidates"]
-    candidate_edit = response.json()["edits"][1]
+    assert [edit["op"] for edit in response.json()["edits"]] == [
+        "record_mapping_spec",
+        "create",
+        "record_er_candidates",
+    ]
+    candidate_edit = response.json()["edits"][2]
     assert candidate_edit["candidate_count"] == 1
     assert "er_candidates" not in candidate_edit
     assert repeated.json()["status"] == "applied"
@@ -152,10 +156,10 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
     assert candidate.reason == {"field": "email", "strategy": "same_normalized_email"}
     assert edit.payload["candidate_count"] == 1
     assert "er_candidates" not in edit.payload
-    assert audit.edits[1]["candidate_count"] == 1
-    assert "er_candidates" not in audit.edits[1]
-    assert outbox.payload["edits"][1]["candidate_count"] == 1
-    assert "er_candidates" not in outbox.payload["edits"][1]
+    assert audit.edits[2]["candidate_count"] == 1
+    assert "er_candidates" not in audit.edits[2]
+    assert outbox.payload["edits"][2]["candidate_count"] == 1
+    assert "er_candidates" not in outbox.payload["edits"][2]
 
 
 def test_same_batch_weak_email_matches_create_review_candidate_between_new_objects() -> None:
@@ -220,8 +224,13 @@ def test_same_batch_weak_email_matches_create_review_candidate_between_new_objec
     )
 
     assert response.json()["status"] == "applied"
-    assert [edit["op"] for edit in response.json()["edits"]] == ["create", "create", "record_er_candidates"]
-    assert response.json()["edits"][2]["candidate_count"] == 1
+    assert [edit["op"] for edit in response.json()["edits"]] == [
+        "record_mapping_spec",
+        "create",
+        "create",
+        "record_er_candidates",
+    ]
+    assert response.json()["edits"][3]["candidate_count"] == 1
     with SessionLocal() as db:
         created_objects = (
             db.execute(select(ObjectModel).where(ObjectModel.provenance["mapping_id"].as_string() == mapping_id))

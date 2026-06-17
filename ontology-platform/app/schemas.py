@@ -99,6 +99,7 @@ class PropertyProvenanceOut(BaseModel):
     rid: str
     property: str
     mapping: dict[str, Any]
+    property_mapping: dict[str, Any]
     source: dict[str, Any]
     raw_batch: dict[str, Any]
     raw_row: dict[str, Any]

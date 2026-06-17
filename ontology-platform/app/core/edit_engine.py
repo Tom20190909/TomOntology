@@ -19,6 +19,7 @@ from app.models import (
     EntityResolutionCandidateModel,
     LinkModel,
     LinkTypeModel,
+    MappingSpecModel,
     ObjectModel,
     OutboxModel,
     RawBatchModel,
@@ -62,6 +63,8 @@ def simulate(db: Session, edits: list[Edit]) -> dict:
             changes.append({"op": "delete", "rid": e.target_rid})
         elif e.op == "register_source":
             changes.append({"op": "register_source", "key": e.source_key, "kind": e.source_kind})
+        elif e.op == "record_mapping_spec":
+            changes.append({"op": "record_mapping_spec", "mapping_id": e.mapping_id, "hash": e.mapping_hash})
         elif e.op == "land_raw_batch":
             changes.append({"op": "land_raw_batch", "key": e.batch_key, "source": e.source_key, "rows": len(e.rows)})
         elif e.op == "record_quality_decisions":
@@ -176,6 +179,40 @@ def apply(
                         config=e.config,
                         classification=e.classification or "internal",
                         created_by=actor,
+                    )
+                )
+            elif e.op == "record_mapping_spec":
+                mapping_id = e.mapping_id
+                mapping_hash = e.mapping_hash
+                mapping_source = e.mapping_source
+                mapping_target_type = e.mapping_target_type
+                if not all(
+                    isinstance(value, str) and value
+                    for value in (mapping_id, mapping_hash, mapping_source, mapping_target_type)
+                ):
+                    raise ValueError("record_mapping_spec edit is missing mapping identity")
+                assert isinstance(mapping_id, str)
+                assert isinstance(mapping_hash, str)
+                assert isinstance(mapping_source, str)
+                assert isinstance(mapping_target_type, str)
+                if len(mapping_hash) != 64:
+                    raise ValueError("mapping hash must be a sha256 hex digest")
+                if not isinstance(e.mapping_spec, dict) or not e.mapping_spec:
+                    raise ValueError("record_mapping_spec edit requires a mapping spec")
+                if db.get(SourceRegistryModel, mapping_source) is None:
+                    raise ValueError(f"source not found: {mapping_source}")
+                existing_spec = db.get(MappingSpecModel, mapping_hash)
+                if existing_spec is not None:
+                    if existing_spec.spec != e.mapping_spec:
+                        raise ValueError(f"mapping spec hash conflict: {mapping_hash}")
+                    continue
+                db.add(
+                    MappingSpecModel(
+                        mapping_hash=mapping_hash,
+                        mapping_id=mapping_id,
+                        source_key=mapping_source,
+                        target_type=mapping_target_type,
+                        spec=e.mapping_spec,
                     )
                 )
             elif e.op == "land_raw_batch":

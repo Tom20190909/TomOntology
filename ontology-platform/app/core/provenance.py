@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import EditLogModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel
+from app.models import EditLogModel, MappingSpecModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel
 
 
 def explain_materialized_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
@@ -31,7 +31,8 @@ def explain_materialized_property(db: Session, obj: ObjectModel, property_key: s
     batch = db.get(RawBatchModel, provenance["batch_key"])
     row = db.get(RawRowModel, provenance["row_id"])
     decision = db.get(RawQualityDecisionModel, provenance["quality_decision_id"])
-    if batch is None or row is None or decision is None:
+    mapping_spec = db.get(MappingSpecModel, provenance["mapping_hash"])
+    if batch is None or row is None or decision is None or mapping_spec is None:
         return None
     if row.batch_key != batch.key or row.ordinal != provenance["row_ordinal"]:
         return None
@@ -57,6 +58,7 @@ def explain_materialized_property(db: Session, obj: ObjectModel, property_key: s
         "rid": obj.rid,
         "property": property_key,
         "mapping": {"id": provenance["mapping_id"], "hash": provenance["mapping_hash"]},
+        "property_mapping": _property_mapping(mapping_spec.spec, property_key),
         "source": {"key": provenance["source_key"], "version": provenance["source_version"]},
         "raw_batch": {
             "key": batch.key,
@@ -82,4 +84,18 @@ def explain_materialized_property(db: Session, obj: ObjectModel, property_key: s
             "decided_at": decision.decided_at,
         },
         "materialized_at": materializing_edit.ts if materializing_edit is not None else None,
+    }
+
+
+def _property_mapping(mapping_spec: dict[str, Any], property_key: str) -> dict[str, Any]:
+    properties = mapping_spec.get("properties", {})
+    if not isinstance(properties, dict):
+        return {}
+    property_spec = properties.get(property_key, {})
+    if not isinstance(property_spec, dict):
+        return {}
+    return {
+        key: value
+        for key, value in property_spec.items()
+        if key in {"from", "write_mode", "classification", "confidence"} and value is not None
     }

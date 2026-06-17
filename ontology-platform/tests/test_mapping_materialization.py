@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.db import SessionLocal, init_db
 from app.main import app
-from app.models import AuditLogModel, EditLogModel, ObjectModel, OutboxModel, RawBatchModel
+from app.models import AuditLogModel, EditLogModel, MappingSpecModel, ObjectModel, OutboxModel, RawBatchModel
 from app.seed.access_risk import seed
 
 init_db()
@@ -120,7 +120,7 @@ def test_mapping_materializes_only_clean_rows_with_provenance_and_idempotency() 
 
     assert denied.json()["status"] == "denied"
     assert first.json()["status"] == "applied"
-    assert [edit["op"] for edit in first.json()["edits"]] == ["create"]
+    assert [edit["op"] for edit in first.json()["edits"]] == ["record_mapping_spec", "create"]
     assert second.json()["status"] == "applied"
     assert second.json()["edits"] == []
 
@@ -161,13 +161,15 @@ def test_mapping_materializes_only_clean_rows_with_provenance_and_idempotency() 
         outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
 
     audit = next(row for row in audits if row.edits)
+    audit_create = next(row for row in audit.edits if row["op"] == "create")
+    outbox_create = next(row for row in outbox.payload["edits"] if row["op"] == "create")
     assert edit.payload["provenance"]["mapping_id"] == mapping_id
     assert edit.payload["provenance"]["mapping_hash"] == obj.provenance["mapping_hash"]
     assert "raw_data" not in edit.payload["provenance"]
-    assert audit.edits[0]["provenance"]["batch_key"] == batch_key
-    assert "raw_data" not in audit.edits[0]["provenance"]
-    assert outbox.payload["edits"][0]["provenance"]["rule_version"] == rule_version
-    assert "raw_data" not in outbox.payload["edits"][0]["provenance"]
+    assert audit_create["provenance"]["batch_key"] == batch_key
+    assert "raw_data" not in audit_create["provenance"]
+    assert outbox_create["provenance"]["rule_version"] == rule_version
+    assert "raw_data" not in outbox_create["provenance"]
 
     remapped = _person_mapping(source_key, "hr_people_materialize_v2")
     remapped["properties"] = dict(remapped["properties"])
@@ -201,13 +203,16 @@ def test_property_provenance_explains_materialized_property_without_raw_data() -
         headers=BOB,
     )
     assert quality.json()["status"] == "applied"
+    mapping = _person_mapping(source_key, mapping_id)
+    mapping["confidence"] = 0.97
+    mapping["properties"]["email"]["confidence"] = 0.98
     materialized = client.post(
         "/actions/mapping.materialize/invoke",
         json={
             "input": {
                 "batch_key": batch_key,
                 "rule_version": rule_version,
-                "mapping": _person_mapping(source_key, mapping_id),
+                "mapping": mapping,
             }
         },
         headers=BOB,
@@ -222,6 +227,12 @@ def test_property_provenance_explains_materialized_property_without_raw_data() -
     assert body["rid"] == obj.rid
     assert body["property"] == "email"
     assert body["mapping"] == {"id": mapping_id, "hash": obj.provenance["mapping_hash"]}
+    assert body["property_mapping"] == {
+        "from": "$.email",
+        "write_mode": "pipeline-backed",
+        "classification": "internal",
+        "confidence": 0.98,
+    }
     assert body["source"] == {"key": source_key, "version": 1}
     assert body["raw_batch"]["key"] == batch_key
     assert body["raw_row"]["id"] == obj.provenance["row_id"]
@@ -232,6 +243,14 @@ def test_property_provenance_explains_materialized_property_without_raw_data() -
     assert body["materialized_at"] is not None
     assert "raw_data" not in str(body)
     assert "clean@example.test" not in str(body)
+
+    with SessionLocal() as db:
+        mapping_spec = db.get(MappingSpecModel, obj.provenance["mapping_hash"])
+
+    assert mapping_spec is not None
+    assert mapping_spec.mapping_id == mapping_id
+    assert mapping_spec.spec["confidence"] == 0.97
+    assert mapping_spec.spec["properties"]["email"]["from"] == "$.email"
 
     forbidden = client.get(f"/objects/{obj.rid}/properties/email/provenance", headers=CAROL)
     assert forbidden.status_code == 403
