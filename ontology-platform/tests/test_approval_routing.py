@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from app.api.deps import USERS
 from app.core import action_runtime
 from app.core import edits as E
 from app.db import SessionLocal
 from app.models import ActionTypeModel, ApprovalRequestModel, AuditLogModel
+from app.schemas import ActionInvoke
 from tests.test_smoke import BOB, DAVE, client
 
 
@@ -126,6 +128,38 @@ def test_approval_route_applies_and_marks_approval_decision() -> None:
     assert approval.decided_by == "bob"
     assert approval.decided_at is not None
     assert audit.decision["approval_id"] == approval.id
+
+
+def test_runtime_approval_apply_marks_decision_in_same_transaction() -> None:
+    action_input = {
+        "person_rid": "ri.person.lina",
+        "asset_rid": "ri.asset.crm",
+        "reason": "runtime approval atomicity test",
+    }
+    pending = client.post(
+        "/actions/asset.revoke_access/invoke",
+        json={"input": action_input},
+        headers=BOB,
+    ).json()
+
+    with SessionLocal() as db:
+        action = db.get(ActionTypeModel, "asset.revoke_access")
+        assert action is not None
+
+        result = action_runtime.invoke(
+            db,
+            action,
+            USERS["bob"],
+            ActionInvoke(input=action_input, approve=True),
+            approved_by_approval_id=pending["approval_id"],
+        )
+        approval = db.get(ApprovalRequestModel, pending["approval_id"])
+
+    assert result.status == "applied"
+    assert approval is not None
+    assert approval.status == "approved"
+    assert approval.decided_by == "bob"
+    assert approval.decided_at is not None
 
 
 def test_approval_reject_route_marks_decision_without_applying_edits() -> None:

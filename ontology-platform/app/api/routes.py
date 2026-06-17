@@ -418,11 +418,6 @@ def approve_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Acti
         ActionInvoke(input=approval.request_input, purpose=approval.purpose, dry_run=False, approve=True),
         approved_by_approval_id=approval.id,
     )
-    if result.status == "applied":
-        approval.status = "approved"
-        approval.decided_by = actor.id
-        approval.decided_at = dt.datetime.now(dt.UTC)
-        db.commit()
     return result
 
 

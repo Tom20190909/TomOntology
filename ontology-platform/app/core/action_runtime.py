@@ -6,6 +6,7 @@ invoke -> permission -> Function -> Edits -> validate -> simulate
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 from typing import Any
@@ -231,6 +232,7 @@ def invoke(
                 reason="target classification requires approval; re-invoke with approve=true",
             )
 
+        approval_request: ApprovalRequestModel | None = None
         if needs_approval and req.approve:
             approval_request = (
                 db.get(ApprovalRequestModel, approved_by_approval_id) if approved_by_approval_id else None
@@ -324,5 +326,15 @@ def invoke(
             simulation=sim,
             status="applied",
         )
+        if approval_request is not None:
+            approval_request.status = "approved"
+            approval_request.decided_by = actor.id
+            approval_request.decided_at = dt.datetime.now(dt.UTC)
         db.commit()
-        return ActionResult(status="applied", edits=applied, simulation=sim, audit_id=audit.id)
+        return ActionResult(
+            status="applied",
+            edits=applied,
+            simulation=sim,
+            audit_id=audit.id,
+            approval_id=approval_request.id if approval_request is not None else None,
+        )
