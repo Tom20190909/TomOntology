@@ -428,6 +428,21 @@ class AlertEventModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class WorkbenchCommentModel(Base):
+    __tablename__ = "workbench_comment"
+    __table_args__ = (
+        Index("ix_workbench_comment_alert_id_created_at", "alert_id", "created_at"),
+        Index("ix_workbench_comment_object_rid_created_at", "object_rid", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    alert_id: Mapped[int | None] = mapped_column(ForeignKey("alert_event.id"), nullable=True)
+    object_rid: Mapped[str | None] = mapped_column(ForeignKey("obj.rid"), nullable=True)
+    author: Mapped[str] = mapped_column(String(128), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class OutboxModel(Base):
     __tablename__ = "outbox"
     __table_args__ = (Index("ix_outbox_published_id", "published", "id"),)

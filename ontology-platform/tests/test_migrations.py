@@ -52,6 +52,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "writeback_attempt",
         "objectset_subscription",
         "workbench_objectset",
+        "workbench_comment",
         "alert_event",
         "agent_tool_binding",
         "ontology_vector_projection",

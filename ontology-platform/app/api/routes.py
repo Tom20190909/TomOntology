@@ -36,6 +36,7 @@ from app.models import (
     ObjectTypeModel,
     RawBatchModel,
     SourceRegistryModel,
+    WorkbenchCommentModel,
     WorkbenchObjectSetModel,
     WritebackAttemptModel,
 )
@@ -60,6 +61,7 @@ from app.schemas import (
     SourceCreate,
     SourceOut,
     WorkbenchBatchActionPreview,
+    WorkbenchCommentCreate,
     WorkbenchObjectSetCreate,
     WorkbenchObjectSetListOut,
     WorkbenchObjectSetOut,
@@ -791,6 +793,49 @@ def triage_workbench_alert(alert_id: int, db: DbSession, actor: CurrentActor) ->
     db.commit()
     db.refresh(alert)
     return {"id": alert.id, "status": alert.status}
+
+
+def _workbench_comment_out(comment: WorkbenchCommentModel) -> dict[str, Any]:
+    return {
+        "id": comment.id,
+        "author": comment.author,
+        "body": comment.body,
+        "alert_id": comment.alert_id,
+    }
+
+
+@router.post("/workbench/alerts/{alert_id}/comments", status_code=status.HTTP_201_CREATED)
+def create_workbench_alert_comment(
+    alert_id: int,
+    req: WorkbenchCommentCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    alert = db.get(AlertEventModel, alert_id)
+    if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
+        raise HTTPException(404, "alert not found")
+    comment = WorkbenchCommentModel(alert_id=alert.id, author=actor.id, body=req.body)
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+    return _workbench_comment_out(comment)
+
+
+@router.get("/workbench/alerts/{alert_id}/comments")
+def list_workbench_alert_comments(alert_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    alert = db.get(AlertEventModel, alert_id)
+    if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
+        raise HTTPException(404, "alert not found")
+    rows = (
+        db.execute(
+            select(WorkbenchCommentModel)
+            .where(WorkbenchCommentModel.alert_id == alert.id)
+            .order_by(WorkbenchCommentModel.created_at, WorkbenchCommentModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    return {"comments": [_workbench_comment_out(row) for row in rows]}
 
 
 @router.get("/objects/{rid}/properties/{property_key}/provenance", response_model=PropertyProvenanceOut)
