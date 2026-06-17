@@ -4,7 +4,7 @@ import datetime as dt
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.ai.agent import invoke_agent
@@ -188,6 +188,12 @@ def _installed_package_names(db: Session, tenant_key: str) -> list[str]:
     ]
 
 
+def _package_visibility_clause(column: Any, package_names: set[str]) -> Any:
+    if package_names:
+        return or_(column.is_(None), column.in_(sorted(package_names)))
+    return column.is_(None)
+
+
 @router.get("/platform/tenants/{tenant_key}/ontology/object-types")
 def list_tenant_object_types(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
     _tenant_or_404(db, tenant_key, actor)
@@ -231,22 +237,40 @@ def list_tenant_action_types(tenant_key: str, db: DbSession, actor: CurrentActor
 
 # ----------------------------------------------------------------- ontology
 @router.get("/ontology/object-types")
-def list_object_types(db: DbSession) -> list[dict]:
-    rows = db.execute(select(ObjectTypeModel)).scalars().all()
+def list_object_types(db: DbSession, actor: CurrentActor) -> list[dict]:
+    package_names = policy.tenant_installed_package_names(db, actor)
+    rows = (
+        db.execute(
+            select(ObjectTypeModel)
+            .where(_package_visibility_clause(ObjectTypeModel.package, package_names))
+            .order_by(ObjectTypeModel.key)
+        )
+        .scalars()
+        .all()
+    )
     return [{"key": r.key, "displayName": r.display_name, **r.definition} for r in rows]
 
 
 @router.get("/ontology/object-types/{key}")
-def get_object_type(key: str, db: DbSession) -> dict:
+def get_object_type(key: str, db: DbSession, actor: CurrentActor) -> dict:
     r = db.get(ObjectTypeModel, key)
-    if not r:
+    if not r or not policy.tenant_can_use_package(db, actor, r.package):
         raise HTTPException(404, "object type not found")
     return {"key": r.key, "displayName": r.display_name, **r.definition}
 
 
 @router.get("/ontology/action-types")
-def list_action_types(db: DbSession) -> list[dict]:
-    rows = db.execute(select(ActionTypeModel)).scalars().all()
+def list_action_types(db: DbSession, actor: CurrentActor) -> list[dict]:
+    package_names = policy.tenant_installed_package_names(db, actor)
+    rows = (
+        db.execute(
+            select(ActionTypeModel)
+            .where(_package_visibility_clause(ActionTypeModel.package, package_names))
+            .order_by(ActionTypeModel.key)
+        )
+        .scalars()
+        .all()
+    )
     return [{"key": r.key, "displayName": r.display_name, "targetType": r.target_type, **r.definition} for r in rows]
 
 
@@ -278,6 +302,13 @@ def _source_out(source: SourceRegistryModel) -> SourceOut:
     )
 
 
+def _action_type_for_actor(db: Session, key: str, actor: Actor) -> ActionTypeModel:
+    action = db.get(ActionTypeModel, key)
+    if action is None or not policy.tenant_can_use_action_type(db, actor, action):
+        raise HTTPException(404, "action type not found")
+    return action
+
+
 def _raw_batch_out(batch: RawBatchModel) -> RawBatchOut:
     return RawBatchOut(
         key=batch.key,
@@ -306,9 +337,7 @@ def create_source(req: SourceCreate, db: DbSession, actor: CurrentActor) -> Sour
     if db.get(SourceRegistryModel, req.key):
         raise HTTPException(409, "source already registered")
 
-    action = db.get(ActionTypeModel, SOURCE_REGISTER_ACTION)
-    if action is None:
-        raise HTTPException(500, "source.register action type is not installed")
+    action = _action_type_for_actor(db, SOURCE_REGISTER_ACTION, actor)
 
     result = action_runtime.invoke(
         db,
@@ -336,9 +365,7 @@ def land_raw_batch(source_key: str, req: RawBatchCreate, db: DbSession, actor: C
     if db.get(RawBatchModel, req.batch_key):
         raise HTTPException(409, "raw batch already landed")
 
-    action = db.get(ActionTypeModel, SOURCE_LAND_RAW_BATCH_ACTION)
-    if action is None:
-        raise HTTPException(500, "source.land_raw_batch action type is not installed")
+    action = _action_type_for_actor(db, SOURCE_LAND_RAW_BATCH_ACTION, actor)
 
     action_input = req.model_dump()
     action_input["source_key"] = source_key
@@ -391,9 +418,7 @@ def pull_source(source_key: str, db: DbSession, actor: CurrentActor, response: R
         response.status_code = status.HTTP_200_OK
         return _raw_batch_out(existing)
 
-    action = db.get(ActionTypeModel, SOURCE_LAND_RAW_BATCH_ACTION)
-    if action is None:
-        raise HTTPException(500, "source.land_raw_batch action type is not installed")
+    action = _action_type_for_actor(db, SOURCE_LAND_RAW_BATCH_ACTION, actor)
 
     result = action_runtime.invoke(
         db,
@@ -461,7 +486,11 @@ def list_agent_tools(db: DbSession, actor: CurrentActor) -> AgentToolListOut:
     for binding in bindings:
         if binding.binding_type == "action":
             action = db.get(ActionTypeModel, binding.bound_to)
-            if action is None or not policy.can_perform_action(actor, action.key):
+            if (
+                action is None
+                or not policy.tenant_can_use_action_type(db, actor, action)
+                or not policy.can_perform_action(actor, action.key)
+            ):
                 continue
             tools.append(_agent_tool_out(binding, action))
         elif binding.binding_type == "function" and policy.can_use_agent_function(actor, binding.bound_to):
@@ -493,12 +522,16 @@ def invoke_ai_agent(req: AgentInvokeRequest, db: DbSession, actor: CurrentActor)
 # ----------------------------------------------------------------- single object
 def _visible_object_model(db: Session, rid: str, actor: Actor, unauthorized_status: int = 403) -> ObjectModel:
     policy.install_database_policy_context(db, actor)
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        raise HTTPException(404, "object not found")
     if unauthorized_status != 404:
         tenant_scoped_rid = db.execute(
             select(ObjectModel.rid)
             .where(
                 ObjectModel.rid == rid,
                 ObjectModel.tenant_key == actor.tenant_id,
+                ObjectModel.type.in_(visible_types),
                 ObjectModel.deleted.is_(False),
             )
             .limit(1)
@@ -511,7 +544,14 @@ def _visible_object_model(db: Session, rid: str, actor: Actor, unauthorized_stat
         raise HTTPException(unauthorized_status, "not authorized for this object")
     visibility_filter: Any = visibility_clause
     obj = db.execute(
-        select(ObjectModel).where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter).limit(1)
+        select(ObjectModel)
+        .where(
+            ObjectModel.rid == rid,
+            ObjectModel.type.in_(visible_types),
+            ObjectModel.deleted.is_(False),
+            visibility_filter,
+        )
+        .limit(1)
     ).scalar_one_or_none()
     if obj is None:
         raise HTTPException(unauthorized_status, "not authorized for this object")
@@ -616,6 +656,8 @@ def _workbench_actions(db: Session, object_type: str, actor: Actor) -> list[dict
     }
     visible_actions: list[dict[str, Any]] = []
     for action in actions:
+        if not policy.tenant_can_use_action_type(db, actor, action):
+            continue
         if action.definition.get("platform_action") is True:
             continue
         if not policy.can_perform_action(actor, action.key):
@@ -667,7 +709,8 @@ def _workbench_available_types(db: Session, actor: Actor) -> list[dict[str, str]
     return [
         {"key": row.key, "display_name": row.display_name}
         for row in rows
-        if policy.object_visibility_predicate(actor, row.key).allowed
+        if policy.tenant_can_use_package(db, actor, row.package)
+        and policy.object_visibility_predicate(actor, row.key).allowed
     ]
 
 
@@ -866,9 +909,7 @@ def preview_workbench_objectset_batch_action(
     actor: CurrentActor,
 ) -> dict[str, Any]:
     row = _workbench_objectset_or_404(db, key, actor)
-    action = db.get(ActionTypeModel, action_key)
-    if action is None:
-        raise HTTPException(404, "action type not found")
+    action = _action_type_for_actor(db, action_key, actor)
     if action.target_type != row.base_type:
         raise HTTPException(400, "action target type does not match workbench objectset")
     if not policy.can_perform_action(actor, action.key):
@@ -1044,9 +1085,7 @@ def preview_action_console_alert_action(
     actor: CurrentActor,
 ) -> dict[str, Any]:
     alert, obj = _visible_alert_with_object_or_404(db, alert_id, actor)
-    action = db.get(ActionTypeModel, action_key)
-    if action is None:
-        raise HTTPException(404, "action type not found")
+    action = _action_type_for_actor(db, action_key, actor)
     if action.target_type != obj.type:
         raise HTTPException(400, "action target type does not match alert object")
     if not policy.can_perform_action(actor, action.key):
@@ -1077,9 +1116,7 @@ def invoke_action_console_alert_copilot(
     alert, obj = _visible_alert_with_object_or_404(db, alert_id, actor)
     action_input = dict(req.input_overrides)
     if req.action_key is not None:
-        action = db.get(ActionTypeModel, req.action_key)
-        if action is None:
-            raise HTTPException(404, "action type not found")
+        action = _action_type_for_actor(db, req.action_key, actor)
         if action.target_type != obj.type:
             raise HTTPException(400, "action target type does not match alert object")
         rid_input = _RID_INPUT_BY_TARGET_TYPE.get(action.target_type, f"{action.target_type.lower()}_rid")
@@ -1151,17 +1188,13 @@ def get_object_explanation(rid: str, db: DbSession, actor: CurrentActor) -> dict
 # ----------------------------------------------------------------- actions
 @router.post("/actions/{key}/invoke", response_model=ActionResult)
 def invoke_action(key: str, req: ActionInvoke, db: DbSession, actor: CurrentActor) -> ActionResult:
-    action = db.get(ActionTypeModel, key)
-    if not action:
-        raise HTTPException(404, "action type not found")
+    action = _action_type_for_actor(db, key, actor)
     return action_runtime.invoke(db, action, actor, req)
 
 
 @router.post("/actions/{key}/preview", response_model=ActionResult)
 def preview_action(key: str, req: ActionInvoke, db: DbSession, actor: CurrentActor) -> ActionResult:
-    action = db.get(ActionTypeModel, key)
-    if not action:
-        raise HTTPException(404, "action type not found")
+    action = _action_type_for_actor(db, key, actor)
     preview_request = ActionInvoke(input=req.input, purpose=req.purpose, dry_run=True, approve=False)
     return action_runtime.invoke(db, action, actor, preview_request)
 
@@ -1244,9 +1277,7 @@ def approve_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Acti
         raise HTTPException(404, "approval request not found")
     if approval.status != "pending":
         raise HTTPException(409, "approval request is not pending")
-    action = db.get(ActionTypeModel, approval.action_key)
-    if action is None:
-        raise HTTPException(409, "approval action type is not installed")
+    action = _action_type_for_actor(db, approval.action_key, actor)
 
     result = action_runtime.invoke(
         db,
@@ -1265,6 +1296,7 @@ def reject_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Actio
         raise HTTPException(404, "approval request not found")
     if approval.status != "pending":
         raise HTTPException(409, "approval request is not pending")
+    _action_type_for_actor(db, approval.action_key, actor)
     if not policy.can_perform_action(actor, approval.action_key):
         raise HTTPException(403, "actor lacks permission for this approval")
 
@@ -1305,10 +1337,18 @@ def _rid_visible_to_actor(db: Session, actor: Actor, rid: str) -> bool:
     visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
     if visibility_clause is False:
         return False
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        return False
     visibility_filter: Any = visibility_clause
     visible_rid = db.execute(
         select(ObjectModel.rid)
-        .where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter)
+        .where(
+            ObjectModel.rid == rid,
+            ObjectModel.type.in_(visible_types),
+            ObjectModel.deleted.is_(False),
+            visibility_filter,
+        )
         .limit(1)
     ).scalar_one_or_none()
     return visible_rid is not None
@@ -1318,10 +1358,18 @@ def _visible_object_type_for_rid(db: Session, actor: Actor, rid: str) -> str | N
     visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
     if visibility_clause is False:
         return None
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        return None
     visibility_filter: Any = visibility_clause
     object_type = db.execute(
         select(ObjectModel.type)
-        .where(ObjectModel.rid == rid, ObjectModel.deleted.is_(False), visibility_filter)
+        .where(
+            ObjectModel.rid == rid,
+            ObjectModel.type.in_(visible_types),
+            ObjectModel.deleted.is_(False),
+            visibility_filter,
+        )
         .limit(1)
     ).scalar_one_or_none()
     return str(object_type) if object_type is not None else None

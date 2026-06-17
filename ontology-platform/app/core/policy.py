@@ -17,7 +17,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, bindparam, func, text
+from sqlalchemy import and_, bindparam, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.tracing import tracer
@@ -250,6 +250,41 @@ def opensearch_token_filter(actor: Actor, object_type: str | None = None) -> dic
     if predicate.object_types is not None:
         filters.append({"terms": {"type": sorted(predicate.object_types)}})
     return {"bool": {"filter": filters}}
+
+
+def tenant_installed_package_names(db: Session, actor: Actor) -> set[str]:
+    from app.models import TenantPackageInstallModel
+
+    return set(
+        db.execute(
+            select(TenantPackageInstallModel.package_name).where(
+                TenantPackageInstallModel.tenant_key == actor.tenant_id
+            )
+        ).scalars()
+    )
+
+
+def tenant_can_use_package(db: Session, actor: Actor, package_name: str | None) -> bool:
+    if package_name is None:
+        return True
+    return package_name in tenant_installed_package_names(db, actor)
+
+
+def tenant_visible_object_types(db: Session, actor: Actor) -> set[str]:
+    from app.models import ObjectTypeModel
+
+    installed = tenant_installed_package_names(db, actor)
+    rows = db.execute(select(ObjectTypeModel.key, ObjectTypeModel.package)).all()
+    return {str(key) for key, package_name in rows if package_name is None or str(package_name) in installed}
+
+
+def tenant_can_use_object_type(db: Session, actor: Actor, object_type: str) -> bool:
+    return object_type in tenant_visible_object_types(db, actor)
+
+
+def tenant_can_use_action_type(db: Session, actor: Actor, action: Any) -> bool:
+    package_name = getattr(action, "package", None)
+    return tenant_can_use_package(db, actor, str(package_name) if package_name is not None else None)
 
 
 def can_see_object(actor: Actor, object_type: str, security: dict) -> bool:

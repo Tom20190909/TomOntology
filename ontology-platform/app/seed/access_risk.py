@@ -19,6 +19,7 @@ from app.models import (
     OntologyPackageModel,
     PropertyTypeModel,
     TenantModel,
+    TenantPackageInstallModel,
 )
 
 # (object_type, prop_key, data_type, classification, write_mode, derived_expr)
@@ -197,6 +198,22 @@ def seed(db: Session) -> None:
             )
         )
     db.flush()
+    default_install = db.execute(
+        select(TenantPackageInstallModel.id).where(
+            TenantPackageInstallModel.tenant_key == "default",
+            TenantPackageInstallModel.package_name == "enterprise_access_risk",
+        )
+    ).first()
+    if default_install is None:
+        db.add(
+            TenantPackageInstallModel(
+                tenant_key="default",
+                package_name="enterprise_access_risk",
+                package_version="1.0.0",
+                installed_by="seed",
+            )
+        )
+        db.flush()
 
     for key, name, defn in OBJECT_TYPES:
         if db.get(ObjectTypeModel, key) is None:

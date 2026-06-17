@@ -181,6 +181,11 @@ def search_contexts(
     limit: int,
 ) -> list[dict[str, Any]]:
     policy.install_database_policy_context(db, actor)
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        return []
+    if base_type is not None and base_type not in visible_types:
+        return []
     refined_objects = _objectset_refinement_results(db, actor, query, base_type, pipeline, limit)
     if refined_objects == {}:
         return []
@@ -188,7 +193,10 @@ def search_contexts(
     if visibility_clause is False:
         return []
 
-    where_clauses: list[Any] = [OntologyVectorProjectionModel.deleted.is_(False)]
+    where_clauses: list[Any] = [
+        OntologyVectorProjectionModel.deleted.is_(False),
+        ObjectModel.type.in_(visible_types),
+    ]
     if visibility_clause is not True:
         where_clauses.append(visibility_clause)
     stmt = (

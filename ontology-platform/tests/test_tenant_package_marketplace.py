@@ -1,5 +1,5 @@
 from app.db import SessionLocal
-from app.models import TenantModel
+from app.models import ObjectModel, TenantModel
 from tests.test_smoke import ALICE, BOB, client
 
 BOB_ACME = {"X-Actor-Id": "bob", "X-Tenant-Id": "acme"}
@@ -21,13 +21,14 @@ def test_tenant_package_install_is_scoped_to_current_tenant() -> None:
     visible_to_acme = client.get("/platform/tenants/acme/packages", headers=BOB_ACME)
 
     assert package_catalog.status_code == 200
-    assert installed.status_code == 201
+    assert installed.status_code in {201, 409}
     assert visible_to_default.status_code == 200
     assert cross_tenant_probe.status_code == 404
     assert visible_to_acme.status_code == 200
     assert any(package["name"] == "enterprise_access_risk" for package in package_catalog.json()["packages"])
-    assert installed.json()["tenant_key"] == "default"
-    assert installed.json()["package_name"] == "enterprise_access_risk"
+    if installed.status_code == 201:
+        assert installed.json()["tenant_key"] == "default"
+        assert installed.json()["package_name"] == "enterprise_access_risk"
     assert [item["package_name"] for item in visible_to_default.json()["installed"]] == ["enterprise_access_risk"]
     assert visible_to_acme.json()["installed"] == []
 
@@ -74,6 +75,10 @@ def test_objectsets_and_object_detail_are_scoped_to_actor_tenant() -> None:
             db.commit()
     bob_data_acme = {"X-Actor-Id": "bob", "X-Tenant-Id": "data-acme"}
 
+    install = client.post(
+        "/platform/tenants/data-acme/packages/enterprise_access_risk/install",
+        headers=bob_data_acme,
+    )
     default_people = client.post("/objectsets/query", json={"base_type": "Person", "pipeline": []}, headers=BOB)
     acme_people = client.post("/objectsets/query", json={"base_type": "Person", "pipeline": []}, headers=bob_data_acme)
     acme_direct = client.get("/objects/ri.person.zhangwei", headers=bob_data_acme)
@@ -83,9 +88,52 @@ def test_objectsets_and_object_detail_are_scoped_to_actor_tenant() -> None:
         headers=bob_data_acme,
     )
 
+    assert install.status_code in {201, 409}
     assert default_people.status_code == 200
     assert acme_people.status_code == 200
     assert {item["rid"] for item in default_people.json()["objects"]} >= {"ri.person.zhangwei"}
     assert acme_people.json()["objects"] == []
     assert acme_direct.status_code == 404
     assert acme_action.json()["status"] == "denied"
+
+
+def test_uninstalled_package_blocks_legacy_catalog_tools_and_actions() -> None:
+    with SessionLocal() as db:
+        if db.get(TenantModel, "package-gap") is None:
+            db.add(TenantModel(key="package-gap", display_name="Package Gap"))
+        if db.get(ObjectModel, "ri.riskfinding.package_gap") is None:
+            db.add(
+                ObjectModel(
+                    rid="ri.riskfinding.package_gap",
+                    tenant_key="package-gap",
+                    type="RiskFinding",
+                    primary_key={"id": "package-gap"},
+                    properties={"severity": "high", "status": "open"},
+                    security={"classification": "internal"},
+                )
+            )
+        db.commit()
+    bob_package_gap = {"X-Actor-Id": "bob", "X-Tenant-Id": "package-gap"}
+
+    object_types = client.get("/ontology/object-types", headers=bob_package_gap)
+    action_types = client.get("/ontology/action-types", headers=bob_package_gap)
+    objectset = client.post(
+        "/objectsets/query", json={"base_type": "RiskFinding", "pipeline": []}, headers=bob_package_gap
+    )
+    workbench = client.get("/workbench/objects?object_type=RiskFinding", headers=bob_package_gap)
+    tools = client.get("/ai/tools", headers=bob_package_gap)
+    action = client.post(
+        "/actions/risk.mark_false_positive/invoke",
+        json={"input": {"finding_rid": "ri.riskfinding.package_gap"}},
+        headers=bob_package_gap,
+    )
+
+    assert object_types.status_code == 200
+    assert action_types.status_code == 200
+    assert object_types.json() == []
+    assert "risk.mark_false_positive" not in {item["key"] for item in action_types.json()}
+    assert objectset.json()["objects"] == []
+    assert workbench.json()["objects"] == []
+    assert workbench.json()["available_types"] == []
+    assert "risk.mark_false_positive" not in {tool["key"] for tool in tools.json()["tools"]}
+    assert action.status_code == 404

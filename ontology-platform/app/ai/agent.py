@@ -145,7 +145,7 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
     if req.action_key is not None:
         binding = _binding_for_action(db, req.action_key)
         action = db.get(ActionTypeModel, req.action_key)
-        if binding is None or action is None:
+        if binding is None or action is None or not policy.tenant_can_use_action_type(db, actor, action):
             return _deny(db, actor, req, "agent tool is not bound or installed")
         if not policy.can_perform_action(actor, req.action_key):
             return _deny(db, actor, req, "actor lacks permission for this agent tool")

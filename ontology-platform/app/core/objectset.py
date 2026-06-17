@@ -90,10 +90,14 @@ def _visible_objects_by_rid(db: Session, rids: list[str], actor: Actor) -> dict[
     visibility_clause = _visibility_clause(db, actor)
     if visibility_clause is False:
         return {}
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        return {}
 
     rows = db.execute(
         _object_metadata_select().where(
             ObjectModel.rid.in_(rids),
+            ObjectModel.type.in_(visible_types),
             ObjectModel.deleted.is_(False),
             visibility_clause,
         )
@@ -214,6 +218,8 @@ def _visibility_clause(db: Session, actor: Actor, object_type: str | None = None
 
 
 def _base(db: Session, object_type: str, actor: Actor) -> list[ObjectSetItem]:
+    if not policy.tenant_can_use_object_type(db, actor, object_type):
+        return []
     visibility_clause = _visibility_clause(db, actor, object_type)
     if visibility_clause is False:
         return []
