@@ -147,6 +147,7 @@ def _evaluate_access_risk(db: Session, actor: Actor, inp: dict) -> list[Edit]:
         "kind": "rule_conclusion",
         "rule_key": HIGH_ACCESS_RULE_KEY,
         "rule_version": rule_version,
+        "person_rid": person_rid,
         "derived_property": "Person.riskScore",
         "derived_rule_version": evaluation["rule_version"],
         "risk_score": risk_score,
