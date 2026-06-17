@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from app.api.deps import USERS
+from app.core import policy
 from app.db import SessionLocal
 from app.models import AuditLogModel, LinkModel, ObjectModel
+from app.schemas import Actor
 from tests.test_smoke import ALICE, BOB, DAVE, client
 
 
@@ -106,3 +109,39 @@ def test_rule_action_respects_action_and_object_permissions() -> None:
     assert alice["status"] == "denied"
     assert dave["status"] == "denied"
     assert dave["reason"] == "actor is not authorized for action target"
+
+
+def test_rule_action_requires_dependency_and_created_object_grants(monkeypatch) -> None:
+    _ensure_project_x_dependency()
+    monkeypatch.setitem(
+        USERS,
+        "nora",
+        Actor(id="nora", roles=["rule-person-only"], clearance="secret", compartments=["project-x"]),
+    )
+    monkeypatch.setitem(policy.ROLE_OBJECT_GRANTS, "rule-person-only", {"Person"})
+    monkeypatch.setitem(policy.ROLE_ACTION_GRANTS, "rule-person-only", {"rule.evaluate_access_risk"})
+    missing_dependency_grant = client.post(
+        "/actions/rule.evaluate_access_risk/invoke",
+        json={"input": {"person_rid": "ri.person.zhangwei", "rule_version": "access-risk.auth.dependency.v1"}},
+        headers={"X-Actor-Id": "nora"},
+    ).json()
+
+    monkeypatch.setitem(
+        USERS,
+        "oscar",
+        Actor(id="oscar", roles=["rule-no-riskfinding"], clearance="secret", compartments=["project-x"]),
+    )
+    monkeypatch.setitem(policy.ROLE_OBJECT_GRANTS, "rule-no-riskfinding", {"Person", "Asset"})
+    monkeypatch.setitem(policy.ROLE_ACTION_GRANTS, "rule-no-riskfinding", {"rule.evaluate_access_risk"})
+    missing_create_grant = client.post(
+        "/actions/rule.evaluate_access_risk/invoke",
+        json={"input": {"person_rid": "ri.person.zhangwei", "rule_version": "access-risk.auth.create.v1"}},
+        headers={"X-Actor-Id": "oscar"},
+    ).json()
+
+    assert missing_dependency_grant["status"] == "denied"
+    assert missing_dependency_grant["edits"] == []
+    assert missing_dependency_grant["reason"] == "actor is not authorized for action target"
+    assert missing_create_grant["status"] == "denied"
+    assert missing_create_grant["edits"] == []
+    assert missing_create_grant["reason"] == "actor is not authorized for action target"

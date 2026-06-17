@@ -52,6 +52,7 @@ def _edit_rids(edit) -> set[str]:
     for value in (edit.target_rid, edit.from_rid, edit.to_rid):
         if isinstance(value, str) and value.startswith("ri."):
             rids.add(value)
+    rids.update(_rids_in_value(edit.provenance))
     if edit.op == "record_er_candidates":
         for candidate in edit.er_candidates:
             rids.update(_rids_in_value(candidate))
@@ -91,10 +92,13 @@ def _unauthorized_edit_markings(actor: Actor, edits) -> list[str]:
         if edit.op != "create":
             continue
         security = edit.security or {"classification": "internal"}
-        raw_compartments = security.get("compartments", [])
-        compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
-        classification = str(security.get("classification", "internal"))
-        if not policy.can_read_marking(actor, classification, compartments):
+        if edit.type is None:
+            raw_compartments = security.get("compartments", [])
+            compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+            allowed = policy.can_read_marking(actor, str(security.get("classification", "internal")), compartments)
+        else:
+            allowed = policy.can_see_object(actor, edit.type, security)
+        if not allowed:
             unauthorized.append(edit.rid or edit.type or "created object")
     return unauthorized
 
