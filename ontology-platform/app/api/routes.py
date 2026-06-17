@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
+from app.core.audit import write_audit
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
 from app.core.provenance import explain_materialized_property
 from app.db import get_db
@@ -342,6 +343,44 @@ def approve_action(approval_id: int, db: DbSession, actor: CurrentActor) -> Acti
         approval.decided_at = dt.datetime.now(dt.UTC)
         db.commit()
     return result
+
+
+@router.post("/approvals/{approval_id}/reject", response_model=ActionResult)
+def reject_action(approval_id: int, db: DbSession, actor: CurrentActor) -> ActionResult:
+    approval = db.get(ApprovalRequestModel, approval_id)
+    if approval is None:
+        raise HTTPException(404, "approval request not found")
+    if approval.status != "pending":
+        raise HTTPException(409, "approval request is not pending")
+    if not policy.can_perform_action(actor, approval.action_key):
+        raise HTTPException(403, "actor lacks permission for this approval")
+
+    approval.status = "rejected"
+    approval.decided_by = actor.id
+    approval.decided_at = dt.datetime.now(dt.UTC)
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key=approval.action_key,
+        purpose=approval.purpose,
+        decision={
+            "allowed": False,
+            "approval_decision": "rejected",
+            "approval_id": approval.id,
+        },
+        edits=[],
+        simulation=approval.simulation,
+        status="denied",
+    )
+    db.commit()
+    return ActionResult(
+        status="denied",
+        edits=[],
+        simulation=approval.simulation,
+        reason="approval request rejected",
+        audit_id=audit.id,
+        approval_id=approval.id,
+    )
 
 
 # ----------------------------------------------------------------- audit / edits

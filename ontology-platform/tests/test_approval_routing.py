@@ -78,3 +78,33 @@ def test_approval_route_applies_and_marks_approval_decision() -> None:
     assert approval.decided_by == "bob"
     assert approval.decided_at is not None
     assert audit.decision["approval_id"] == approval.id
+
+
+def test_approval_reject_route_marks_decision_without_applying_edits() -> None:
+    pending = client.post(
+        "/actions/asset.revoke_access/invoke",
+        json={
+            "input": {
+                "person_rid": "ri.person.lina",
+                "asset_rid": "ri.asset.crm",
+                "reason": "approval reject route test",
+            }
+        },
+        headers=BOB,
+    ).json()
+
+    rejected = client.post(f"/approvals/{pending['approval_id']}/reject", headers=BOB).json()
+
+    with SessionLocal() as db:
+        approval = db.get(ApprovalRequestModel, pending["approval_id"])
+        audit = db.execute(select(AuditLogModel).where(AuditLogModel.id == rejected["audit_id"])).scalar_one()
+
+    assert rejected["status"] == "denied"
+    assert rejected["edits"] == []
+    assert rejected["reason"] == "approval request rejected"
+    assert approval is not None
+    assert approval.status == "rejected"
+    assert approval.decided_by == "bob"
+    assert audit.status == "denied"
+    assert audit.decision["approval_decision"] == "rejected"
+    assert audit.decision["approval_id"] == approval.id
