@@ -15,6 +15,7 @@ with SessionLocal() as _db:
 client = TestClient(app)
 ALICE = {"X-Actor-Id": "alice"}
 BOB = {"X-Actor-Id": "bob"}
+CAROL = {"X-Actor-Id": "carol"}
 
 
 def _land_people_batch(source_key: str, batch_key: str, employee_prefix: str = "E-MAT") -> None:
@@ -186,6 +187,57 @@ def test_mapping_materializes_only_clean_rows_with_provenance_and_idempotency() 
     assert repeat_with_new_mapping_id.json()["status"] == "applied"
     assert repeat_with_new_mapping_id.json()["edits"] == []
     assert len(_objects_for_mapping(mapping_id)) == 1
+
+
+def test_property_provenance_explains_materialized_property_without_raw_data() -> None:
+    source_key = "hr.materialize.provenance"
+    batch_key = "hr.materialize.provenance.1"
+    rule_version = "quality.provenance.v1"
+    mapping_id = "hr_people_provenance_v1"
+    _land_people_batch(source_key, batch_key, "E-PROV")
+    quality = client.post(
+        "/actions/mapping.evaluate_quality/invoke",
+        json=_quality_payload(batch_key, rule_version),
+        headers=BOB,
+    )
+    assert quality.json()["status"] == "applied"
+    materialized = client.post(
+        "/actions/mapping.materialize/invoke",
+        json={
+            "input": {
+                "batch_key": batch_key,
+                "rule_version": rule_version,
+                "mapping": _person_mapping(source_key, mapping_id),
+            }
+        },
+        headers=BOB,
+    )
+    assert materialized.json()["status"] == "applied"
+    obj = _objects_for_mapping(mapping_id)[0]
+
+    response = client.get(f"/objects/{obj.rid}/properties/email/provenance", headers=BOB)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["rid"] == obj.rid
+    assert body["property"] == "email"
+    assert body["mapping"] == {"id": mapping_id, "hash": obj.provenance["mapping_hash"]}
+    assert body["source"] == {"key": source_key, "version": 1}
+    assert body["raw_batch"]["key"] == batch_key
+    assert body["raw_row"]["id"] == obj.provenance["row_id"]
+    assert body["raw_row"]["ordinal"] == 0
+    assert body["quality_decision"]["id"] == obj.provenance["quality_decision_id"]
+    assert body["quality_decision"]["status"] == "clean"
+    assert body["quality_decision"]["rule_version"] == rule_version
+    assert body["materialized_at"] is not None
+    assert "raw_data" not in str(body)
+    assert "clean@example.test" not in str(body)
+
+    forbidden = client.get(f"/objects/{obj.rid}/properties/email/provenance", headers=CAROL)
+    assert forbidden.status_code == 403
+
+    hidden_property = client.get(f"/objects/{obj.rid}/properties/riskScore/provenance", headers=ALICE)
+    assert hidden_property.status_code == 403
 
 
 def test_mapping_materialization_requires_quality_decisions_before_writes() -> None:

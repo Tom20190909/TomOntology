@@ -95,6 +95,17 @@ class ObjectOut(BaseModel):
     provenance: dict[str, Any] = {}
 
 
+class PropertyProvenanceOut(BaseModel):
+    rid: str
+    property: str
+    mapping: dict[str, Any]
+    source: dict[str, Any]
+    raw_batch: dict[str, Any]
+    raw_row: dict[str, Any]
+    quality_decision: dict[str, Any]
+    materialized_at: dt.datetime | None = None
+
+
 # ------------------------------------------------------------------ sources
 class SourceCreate(BaseModel):
     key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")

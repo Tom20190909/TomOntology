@@ -1,0 +1,85 @@
+"""Explain materialized property provenance without exposing raw row data."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import EditLogModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel
+
+
+def explain_materialized_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
+    if property_key not in obj.properties:
+        return None
+    provenance = obj.provenance or {}
+    required = {
+        "mapping_id",
+        "mapping_hash",
+        "source_key",
+        "source_version",
+        "batch_key",
+        "row_id",
+        "row_ordinal",
+        "rule_version",
+        "quality_decision_id",
+    }
+    if any(key not in provenance for key in required):
+        return None
+
+    batch = db.get(RawBatchModel, provenance["batch_key"])
+    row = db.get(RawRowModel, provenance["row_id"])
+    decision = db.get(RawQualityDecisionModel, provenance["quality_decision_id"])
+    if batch is None or row is None or decision is None:
+        return None
+    if row.batch_key != batch.key or row.ordinal != provenance["row_ordinal"]:
+        return None
+    if (
+        decision.batch_key != batch.key
+        or decision.row_id != row.id
+        or decision.rule_version != provenance["rule_version"]
+    ):
+        return None
+
+    materializing_edit = (
+        db.execute(
+            select(EditLogModel)
+            .where(EditLogModel.op == "create", EditLogModel.target_rid == obj.rid)
+            .order_by(EditLogModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .first()
+    )
+
+    return {
+        "rid": obj.rid,
+        "property": property_key,
+        "mapping": {"id": provenance["mapping_id"], "hash": provenance["mapping_hash"]},
+        "source": {"key": provenance["source_key"], "version": provenance["source_version"]},
+        "raw_batch": {
+            "key": batch.key,
+            "source_key": batch.source_key,
+            "source_version": batch.source_version,
+            "status": batch.status,
+            "created_at": batch.created_at,
+        },
+        "raw_row": {
+            "id": row.id,
+            "batch_key": row.batch_key,
+            "source_key": row.source_key,
+            "ordinal": row.ordinal,
+            "status": row.status,
+            "created_at": row.created_at,
+        },
+        "quality_decision": {
+            "id": decision.id,
+            "status": decision.status,
+            "rule_version": decision.rule_version,
+            "failed_rules": decision.failed_rules,
+            "decided_by": decision.decided_by,
+            "decided_at": decision.decided_at,
+        },
+        "materialized_at": materializing_edit.ts if materializing_edit is not None else None,
+    }
