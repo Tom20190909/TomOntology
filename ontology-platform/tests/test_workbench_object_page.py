@@ -7,6 +7,26 @@ from app.models import LinkModel
 from tests.test_smoke import ALICE, BOB, client
 
 
+def _ensure_zhangwei_crm_link() -> None:
+    with SessionLocal() as db:
+        link = db.execute(
+            select(LinkModel).where(
+                LinkModel.link_type == "accessedAsset",
+                LinkModel.from_rid == "ri.person.zhangwei",
+                LinkModel.to_rid == "ri.asset.crm",
+            )
+        ).scalar_one_or_none()
+        if link is None:
+            db.add(
+                LinkModel(
+                    link_type="accessedAsset",
+                    from_rid="ri.person.zhangwei",
+                    to_rid="ri.asset.crm",
+                )
+            )
+            db.commit()
+
+
 def test_workbench_object_list_uses_objectset_policy() -> None:
     alice = client.get("/workbench/objects", params={"object_type": "Asset"}, headers=ALICE)
     bob = client.get(
@@ -26,24 +46,35 @@ def test_workbench_object_list_uses_objectset_policy() -> None:
     assert {"Person", "Asset", "RiskFinding"} <= {item["key"] for item in alice.json()["available_types"]}
 
 
+def test_workbench_object_graph_returns_visible_cytoscape_elements() -> None:
+    _ensure_zhangwei_crm_link()
+
+    alice = client.get("/workbench/objects/ri.person.zhangwei/graph", headers=ALICE)
+    bob = client.get("/workbench/objects/ri.asset.crm/graph", headers=BOB)
+
+    assert alice.status_code == 200
+    assert bob.status_code == 200
+    alice_node_ids = {node["data"]["id"] for node in alice.json()["nodes"]}
+    alice_edge_targets = {edge["data"]["target"] for edge in alice.json()["edges"]}
+    assert "ri.person.zhangwei" in alice_node_ids
+    assert "ri.asset.crm" not in alice_node_ids
+    assert "ri.asset.vault" not in alice_node_ids
+    assert "ri.asset.crm" not in alice_edge_targets
+
+    bob_body = bob.json()
+    bob_node_ids = {node["data"]["id"] for node in bob_body["nodes"]}
+    assert {"ri.asset.crm", "ri.person.zhangwei"} <= bob_node_ids
+    assert any(
+        edge["data"]["source"] == "ri.person.zhangwei"
+        and edge["data"]["target"] == "ri.asset.crm"
+        and edge["data"]["link_type"] == "accessedAsset"
+        for edge in bob_body["edges"]
+    )
+
+
 def test_workbench_object_page_returns_policy_safe_context() -> None:
+    _ensure_zhangwei_crm_link()
     with SessionLocal() as db:
-        link = db.execute(
-            select(LinkModel).where(
-                LinkModel.link_type == "accessedAsset",
-                LinkModel.from_rid == "ri.person.zhangwei",
-                LinkModel.to_rid == "ri.asset.crm",
-            )
-        ).scalar_one_or_none()
-        if link is None:
-            db.add(
-                LinkModel(
-                    link_type="accessedAsset",
-                    from_rid="ri.person.zhangwei",
-                    to_rid="ri.asset.crm",
-                )
-            )
-            db.commit()
         edit_engine.apply(
             db,
             [modify("ri.asset.crm", "owner", "platform-security")],

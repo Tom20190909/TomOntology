@@ -480,6 +480,56 @@ def list_workbench_objects(
     }
 
 
+def _workbench_object_label(obj: ObjectOut) -> str:
+    label = obj.properties.get("name") or obj.properties.get("email")
+    if label is None:
+        label = next(iter(obj.primary_key.values()), obj.rid)
+    return str(label)
+
+
+def _workbench_graph_node(obj: ObjectOut) -> dict[str, Any]:
+    return {
+        "data": {
+            "id": obj.rid,
+            "rid": obj.rid,
+            "type": obj.type,
+            "label": _workbench_object_label(obj),
+            "object": obj.model_dump(),
+        }
+    }
+
+
+@router.get("/workbench/objects/{rid}/graph")
+def get_workbench_object_graph(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    root = get_object(rid, db, actor)
+    nodes: dict[str, dict[str, Any]] = {root.rid: _workbench_graph_node(root)}
+    edges: list[dict[str, Any]] = []
+    links = (
+        db.execute(
+            select(LinkModel).where((LinkModel.from_rid == rid) | (LinkModel.to_rid == rid)).order_by(LinkModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    for link in links:
+        related_rid = link.to_rid if link.from_rid == rid else link.from_rid
+        related = _visible_object_or_none(db, related_rid, actor)
+        if related is None:
+            continue
+        nodes.setdefault(related.rid, _workbench_graph_node(related))
+        edges.append(
+            {
+                "data": {
+                    "id": f"{link.link_type}:{link.from_rid}:{link.to_rid}",
+                    "source": link.from_rid,
+                    "target": link.to_rid,
+                    "link_type": link.link_type,
+                }
+            }
+        )
+    return {"root": root.rid, "nodes": list(nodes.values()), "edges": edges}
+
+
 @router.get("/workbench/objects/{rid}")
 def get_workbench_object_page(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
     obj = get_object(rid, db, actor)
