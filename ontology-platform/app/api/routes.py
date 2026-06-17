@@ -34,8 +34,11 @@ from app.models import (
     ObjectModel,
     ObjectSetSubscriptionModel,
     ObjectTypeModel,
+    OntologyPackageModel,
     RawBatchModel,
     SourceRegistryModel,
+    TenantModel,
+    TenantPackageInstallModel,
     WorkbenchCommentModel,
     WorkbenchObjectSetModel,
     WritebackAttemptModel,
@@ -78,6 +81,100 @@ CurrentActor = Annotated[Actor, Depends(current_actor)]
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok"}
+
+
+# ----------------------------------------------------------------- platform
+def _require_current_tenant(tenant_key: str, actor: Actor) -> None:
+    if tenant_key != actor.tenant_id:
+        raise HTTPException(404, "tenant not found")
+
+
+def _tenant_or_404(db: Session, tenant_key: str, actor: Actor) -> TenantModel:
+    _require_current_tenant(tenant_key, actor)
+    tenant = db.get(TenantModel, tenant_key)
+    if tenant is None or tenant.status != "active":
+        raise HTTPException(404, "tenant not found")
+    return tenant
+
+
+def _require_tenant_admin(tenant_key: str, actor: Actor) -> None:
+    _require_current_tenant(tenant_key, actor)
+    if "admin" not in actor.roles:
+        raise HTTPException(403, "tenant package install requires admin role")
+
+
+def _package_install_out(install: TenantPackageInstallModel) -> dict[str, Any]:
+    return {
+        "tenant_key": install.tenant_key,
+        "package_name": install.package_name,
+        "package_version": install.package_version,
+        "installed_by": install.installed_by,
+        "installed_at": install.installed_at.isoformat(),
+    }
+
+
+@router.get("/platform/packages")
+def list_platform_packages(db: DbSession) -> dict[str, Any]:
+    packages = db.execute(select(OntologyPackageModel).order_by(OntologyPackageModel.name)).scalars().all()
+    return {
+        "packages": [
+            {
+                "name": package.name,
+                "version": package.version,
+                "owner": package.owner,
+                "status": package.status,
+                "branch": package.branch,
+            }
+            for package in packages
+        ]
+    }
+
+
+@router.get("/platform/tenants/{tenant_key}/packages")
+def list_tenant_package_installs(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    installs = (
+        db.execute(
+            select(TenantPackageInstallModel)
+            .where(TenantPackageInstallModel.tenant_key == tenant_key)
+            .order_by(TenantPackageInstallModel.package_name)
+        )
+        .scalars()
+        .all()
+    )
+    return {"tenant_key": tenant_key, "installed": [_package_install_out(install) for install in installs]}
+
+
+@router.post("/platform/tenants/{tenant_key}/packages/{package_name}/install", status_code=status.HTTP_201_CREATED)
+def install_tenant_package(
+    tenant_key: str,
+    package_name: str,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    _require_tenant_admin(tenant_key, actor)
+    package = db.get(OntologyPackageModel, package_name)
+    if package is None or package.status not in {"published", "active"}:
+        raise HTTPException(404, "ontology package not found")
+    existing = db.execute(
+        select(TenantPackageInstallModel).where(
+            TenantPackageInstallModel.tenant_key == tenant_key,
+            TenantPackageInstallModel.package_name == package_name,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(409, "ontology package already installed for tenant")
+    install = TenantPackageInstallModel(
+        tenant_key=tenant_key,
+        package_name=package.name,
+        package_version=package.version,
+        installed_by=actor.id,
+    )
+    db.add(install)
+    db.commit()
+    db.refresh(install)
+    return _package_install_out(install)
 
 
 # ----------------------------------------------------------------- ontology

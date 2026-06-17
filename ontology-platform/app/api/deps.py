@@ -16,5 +16,6 @@ USERS: dict[str, Actor] = {
 }
 
 
-def current_actor(x_actor_id: str = Header(default="alice")) -> Actor:
-    return USERS.get(x_actor_id, Actor(id=x_actor_id, roles=[], clearance="public"))
+def current_actor(x_actor_id: str = Header(default="alice"), x_tenant_id: str = Header(default="default")) -> Actor:
+    actor = USERS.get(x_actor_id, Actor(id=x_actor_id, roles=[], clearance="public"))
+    return actor.model_copy(update={"tenant_id": x_tenant_id})

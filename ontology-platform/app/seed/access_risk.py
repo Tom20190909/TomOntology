@@ -16,7 +16,9 @@ from app.models import (
     LinkTypeModel,
     ObjectModel,
     ObjectTypeModel,
+    OntologyPackageModel,
     PropertyTypeModel,
+    TenantModel,
 )
 
 # (object_type, prop_key, data_type, classification, write_mode, derived_expr)
@@ -182,9 +184,23 @@ AGENT_TOOL_BINDINGS: list[tuple[str, str, str, str, str, str]] = [
 
 
 def seed(db: Session) -> None:
+    if db.get(TenantModel, "default") is None:
+        db.add(TenantModel(key="default", display_name="Default Tenant"))
+    if db.get(OntologyPackageModel, "enterprise_access_risk") is None:
+        db.add(
+            OntologyPackageModel(
+                name="enterprise_access_risk",
+                version="1.0.0",
+                owner="platform",
+                status="published",
+                branch="main",
+            )
+        )
+    db.flush()
+
     for key, name, defn in OBJECT_TYPES:
         if db.get(ObjectTypeModel, key) is None:
-            db.add(ObjectTypeModel(key=key, display_name=name, definition=defn))
+            db.add(ObjectTypeModel(key=key, package="enterprise_access_risk", display_name=name, definition=defn))
     for ot, k, dt, cls, wm, expr in PROPERTIES:
         exists = db.execute(
             select(PropertyTypeModel.id).where(PropertyTypeModel.object_type_key == ot, PropertyTypeModel.key == k)
@@ -200,7 +216,15 @@ def seed(db: Session) -> None:
             db.add(LinkTypeModel(key=k, from_type=ft, to_type=tt, cardinality=card))
     for k, name, tt, action_defn in ACTION_TYPES:
         if db.get(ActionTypeModel, k) is None:
-            db.add(ActionTypeModel(key=k, display_name=name, target_type=tt, definition=action_defn))
+            db.add(
+                ActionTypeModel(
+                    key=k,
+                    package="enterprise_access_risk",
+                    display_name=name,
+                    target_type=tt,
+                    definition=action_defn,
+                )
+            )
 
     db.flush()
 

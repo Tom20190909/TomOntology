@@ -79,6 +79,7 @@ class Actor(BaseModel):
     """Resolved caller. In production this comes from the auth layer / token."""
 
     id: str
+    tenant_id: str = "default"
     roles: list[str] = []
     clearance: str = "internal"  # public < internal < confidential < secret
     compartments: list[str] = []  # mandatory marking compartments held by the subject

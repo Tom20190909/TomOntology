@@ -112,6 +112,15 @@ class AgentToolBindingModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class TenantModel(Base):
+    __tablename__ = "tenant"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class OntologyPackageModel(Base):
     __tablename__ = "ontology_package"
     name: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -120,6 +129,21 @@ class OntologyPackageModel(Base):
     status: Mapped[str] = mapped_column(Text, default="draft")
     branch: Mapped[str] = mapped_column(Text, default="main")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class TenantPackageInstallModel(Base):
+    __tablename__ = "tenant_package_install"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "package_name", name="uq_tenant_package_install_tenant_package"),
+        Index("ix_tenant_package_install_tenant", "tenant_key"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    package_name: Mapped[str] = mapped_column(ForeignKey("ontology_package.name"), nullable=False)
+    package_version: Mapped[str] = mapped_column(Text, nullable=False)
+    installed_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    installed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class PolicyBindingModel(Base):

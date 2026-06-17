@@ -28,6 +28,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     tables = set(inspector.get_table_names())
     assert {
         "ontology_package",
+        "tenant",
+        "tenant_package_install",
         "object_type",
         "property_type",
         "link_type",
