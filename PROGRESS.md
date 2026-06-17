@@ -85,8 +85,8 @@
 |---|---|---|---|
 | P4.1 Derived Property framework | done | Derived values have explicit dependency facts, rule/function version, evaluation time, high-water classification, and policy-safe explanation | Done: `Person.riskScore` exposes rule version, dependency facts, evaluation time, high-water classification and compartments; hidden derived markings and dependency facts are redacted by actor permissions |
 | P4.2 Rule Function and materialization strategy | done | Rule functions can materialize new facts or conclusions after data changes with real-time or async strategy and audit/provenance | Done: `rule.evaluate_access_risk` materializes high-risk `RiskFinding` conclusions through Action runtime, and `rule_access_risk` worker consumes outbox changes to run the same rule asynchronously |
-| P4.3 Conclusion explanation chain | doing | A user can trace any risk/eligibility/status conclusion to allowed source facts, hidden-source placeholders, rule version, and time | Build explanation API around derived/rule provenance with policy redaction |
-| P4.4 Named ObjectSet alert subscription | todo | A named ObjectSet subscription detects new members and enqueues alerts without leaking unauthorized objects | Use high-risk access ObjectSet as the first subscription |
+| P4.3 Conclusion explanation chain | done | A user can trace any risk/eligibility/status conclusion to allowed source facts, hidden-source placeholders, rule version, and time | Done: `/objects/{rid}/explanation` explains rule-conclusion `RiskFinding` objects with rule/version, derived input, evaluation time, visible dependency facts, and hidden-dependency placeholders |
+| P4.4 Named ObjectSet alert subscription | doing | A named ObjectSet subscription detects new members and enqueues alerts without leaking unauthorized objects | Use high-risk access ObjectSet as the first subscription |
 
 ## Working Rules
 
