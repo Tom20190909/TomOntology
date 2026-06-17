@@ -105,7 +105,7 @@
 | P4.5.1 AgentToolBinding registry | done | Function/Action bindings expose typed tools with autonomy tier and risk tier; tool list is constrained by actor permissions | Done: `agent_tool_binding` metamodel/migration, MVP Action bindings, and `/ai/tools` permission-gated listing |
 | P4.5.2 Ontology RAG projection and retrieval | done | Retrieval returns typed object context with schema, source/provenance, classification, and no unauthorized objects | Done: `ontology_vector_projection` is maintained from outbox without sensitive property text, `/ai/rag/search` uses policy-gated recall plus ObjectSet refinement, and returned contexts include visible text, schema, source, security, and redacted object payloads |
 | P4.5.3 T0 read-only Copilot and T1 drafted actions | done | Agent reads only through ObjectSet/RAG, drafts actions through Action preview/approval, and does not apply Edits directly | Done: `/ai/agent/invoke` supports T0 policy-gated RAG and T1 Action preview-to-approval drafts with `is_agent` audit records, no direct Edit application, and DB-enforced pending draft idempotency |
-| P4.5.4 Offline Eval gate | done | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Done: `run_offline_eval` gates 11 cases including tool accuracy, function binding forbid, audit/edit access, RAG projection sensitivity, direct RAG audit, unauthorized RAG blocking, denied-action prefetch guard, T0 action blocking, T1 no-apply, duplicate draft reuse, and vector RLS SQL |
+| P4.5.4 Offline Eval gate | done | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Done: `run_offline_eval` gates 11 cases including tool accuracy, function binding forbid, route-level audit/edit access, RAG projection sensitivity, route-level direct RAG audit, unauthorized RAG blocking, denied-action prefetch guard, T0 action blocking, T1 no-apply, duplicate draft reuse, and vector RLS SQL |
 
 ## Phase 4.5 DoD Review
 
@@ -114,7 +114,7 @@
 - `/ai/agent/invoke` implements T0 read-only RAG and T1 Action preview-to-approval drafts; T0 cannot draft actions and T1 does not apply Edits directly.
 - Agent steps, direct RAG searches, and Action previews can be audited with `is_agent=true`; T1 drafts create pending approvals for human execution through the Action path and reuse identical pending drafts with a DB-enforced pending idempotency key.
 - Independent review findings closed: `/audit` and `/edits` require audit/admin roles and redact unauthorized RIDs; vector projection avoids sensitive content and has RLS; direct RAG search is audited; duplicate T1 drafts have database idempotency; function bindings fail closed without grants; denied agent tools are rejected before RAG retrieval; offline eval covers the repaired controls.
-- Offline eval is executable and part of `make check`, covering 11 security and correctness cases for the AI plane.
+- Offline eval is executable and part of `make check`, covering 11 security and correctness cases for the AI plane, including route-level probes for audit/edit access and direct RAG audit.
 - Phase 4.5 DoD status: closed for backend scaffold/integration-test level. Next step: wait for confirmation before Phase 5 application workbench.
 
 ## Working Rules
