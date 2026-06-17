@@ -197,6 +197,12 @@ class WorkbenchObjectSetShare(BaseModel):
     shared_with: list[str] = []
 
 
+class WorkbenchBatchActionPreview(BaseModel):
+    purpose: str | None = "workbench_batch_action"
+    input_overrides: dict[str, Any] = {}
+    limit: int = Field(100, ge=1, le=100)
+
+
 class WorkbenchObjectSetOut(BaseModel):
     key: str
     display_name: str

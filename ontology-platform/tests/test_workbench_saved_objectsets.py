@@ -1,5 +1,8 @@
 import uuid
 
+from app.core import edit_engine
+from app.core import edits as E
+from app.db import SessionLocal
 from tests.test_smoke import ALICE, BOB, client
 
 
@@ -51,3 +54,47 @@ def test_workbench_saved_objectset_share_reopens_under_recipient_policy() -> Non
     bob_names = {obj["properties"]["name"] for obj in bob_reopened.json()["result"]["objects"]}
     assert {"CRM Prod", "Secret Vault", "Internal Wiki"} <= bob_names
     assert any(item["key"] == key for item in bob_listed.json()["objectsets"])
+
+
+def test_workbench_saved_objectset_batch_action_preview_is_controlled() -> None:
+    status = f"batch-open-{uuid.uuid4().hex}"
+    finding_rid = f"ri.riskfinding.batch.{uuid.uuid4().hex}"
+    key = f"bob.batch.findings.{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        edit_engine.apply(
+            db,
+            [
+                E.create(
+                    "RiskFinding",
+                    rid=finding_rid,
+                    primary_key={"batch": finding_rid},
+                    properties={"severity": "medium", "status": status, "reason": "batch action preview"},
+                    security={"classification": "internal"},
+                )
+            ],
+            actor="bob",
+            action_key="test.workbench.batch.fixture",
+            idempotency_key=f"test-workbench-batch-{finding_rid}",
+        )
+        db.commit()
+    create_payload = {
+        "key": key,
+        "display_name": "Bob batch findings",
+        "base_type": "RiskFinding",
+        "pipeline": [{"op": "filter", "args": {"property": "status", "operator": "eq", "value": status}}],
+    }
+
+    assert client.post("/workbench/objectsets", json=create_payload, headers=BOB).status_code == 201
+    preview = client.post(
+        f"/workbench/objectsets/{key}/batch-actions/risk.mark_false_positive/preview",
+        json={"purpose": "workbench_batch_action"},
+        headers=BOB,
+    )
+    finding_after_preview = client.get(f"/objects/{finding_rid}", headers=BOB).json()
+
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["count"] == 1
+    assert body["results"][0]["rid"] == finding_rid
+    assert body["results"][0]["action"]["status"] == "simulated"
+    assert finding_after_preview["properties"]["status"] == status

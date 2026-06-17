@@ -57,6 +57,7 @@ from app.schemas import (
     RawBatchOut,
     SourceCreate,
     SourceOut,
+    WorkbenchBatchActionPreview,
     WorkbenchObjectSetCreate,
     WorkbenchObjectSetListOut,
     WorkbenchObjectSetOut,
@@ -606,6 +607,13 @@ def _workbench_objectset_out(db: Session, row: WorkbenchObjectSetModel, actor: A
     )
 
 
+def _workbench_objectset_or_404(db: Session, key: str, actor: Actor) -> WorkbenchObjectSetModel:
+    row = db.get(WorkbenchObjectSetModel, key)
+    if row is None or not _workbench_objectset_accessible(row, actor):
+        raise HTTPException(404, "workbench objectset not found")
+    return row
+
+
 @router.post(
     "/workbench/objectsets",
     response_model=WorkbenchObjectSetOut,
@@ -649,9 +657,7 @@ def list_workbench_objectsets(db: DbSession, actor: CurrentActor) -> WorkbenchOb
 
 @router.get("/workbench/objectsets/{key}", response_model=WorkbenchObjectSetOut)
 def get_workbench_objectset(key: str, db: DbSession, actor: CurrentActor) -> WorkbenchObjectSetOut:
-    row = db.get(WorkbenchObjectSetModel, key)
-    if row is None or not _workbench_objectset_accessible(row, actor):
-        raise HTTPException(404, "workbench objectset not found")
+    row = _workbench_objectset_or_404(db, key, actor)
     return _workbench_objectset_out(db, row, actor)
 
 
@@ -672,6 +678,51 @@ def share_workbench_objectset(
     db.commit()
     db.refresh(row)
     return _workbench_objectset_out(db, row, actor)
+
+
+_RID_INPUT_BY_TARGET_TYPE = {
+    "Person": "person_rid",
+    "Asset": "asset_rid",
+    "RiskFinding": "finding_rid",
+}
+
+
+@router.post("/workbench/objectsets/{key}/batch-actions/{action_key}/preview")
+def preview_workbench_objectset_batch_action(
+    key: str,
+    action_key: str,
+    req: WorkbenchBatchActionPreview,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    row = _workbench_objectset_or_404(db, key, actor)
+    action = db.get(ActionTypeModel, action_key)
+    if action is None:
+        raise HTTPException(404, "action type not found")
+    if action.target_type != row.base_type:
+        raise HTTPException(400, "action target type does not match workbench objectset")
+    if not policy.can_perform_action(actor, action.key):
+        raise HTTPException(403, "actor lacks permission for this action")
+    rid_input = _RID_INPUT_BY_TARGET_TYPE.get(action.target_type, f"{action.target_type.lower()}_rid")
+    pipeline = [ObjectSetOp.model_validate(step) for step in row.pipeline]
+    scoped = objectset.evaluate(db, row.base_type, pipeline, actor, limit=req.limit)
+    results: list[dict[str, Any]] = []
+    for obj in scoped.objects:
+        action_input = dict(req.input_overrides)
+        action_input[rid_input] = obj.rid
+        preview = action_runtime.invoke(
+            db,
+            action,
+            actor,
+            ActionInvoke(input=action_input, purpose=req.purpose, dry_run=True, approve=False),
+        )
+        results.append({"rid": obj.rid, "action": preview.model_dump()})
+    return {
+        "objectset_key": row.key,
+        "action_key": action.key,
+        "count": len(results),
+        "results": results,
+    }
 
 
 @router.get("/objects/{rid}/properties/{property_key}/provenance", response_model=PropertyProvenanceOut)
