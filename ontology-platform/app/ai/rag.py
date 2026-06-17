@@ -10,9 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import objectset, policy
+from app.core.audit import write_audit
 from app.core.objectset import _materialize, _property_classifications, _visible_derived_security, _visible_links_of
 from app.core.provenance import public_object_provenance
-from app.models import ObjectModel, OntologyVectorProjectionModel, PropertyTypeModel
+from app.models import AuditLogModel, ObjectModel, OntologyVectorProjectionModel, PropertyTypeModel
 from app.schemas import Actor, ObjectOut, ObjectSetOp
 
 EMBEDDING_DIMS = 16
@@ -243,3 +244,32 @@ def search_contexts(
             }
         )
     return contexts
+
+
+def audit_rag_search(
+    db: Session,
+    actor: Actor,
+    *,
+    query: str,
+    base_type: str | None,
+    pipeline: list[ObjectSetOp],
+    context_rids: list[str],
+) -> AuditLogModel:
+    return write_audit(
+        db,
+        actor=f"agent:{actor.id}",
+        action_key="ai.rag.search",
+        purpose=None,
+        decision={
+            "allowed": True,
+            "query_hash": hashlib.sha256(query.encode("utf-8")).hexdigest(),
+            "query_length": len(query),
+            "base_type": base_type,
+            "pipeline": [step.model_dump() for step in pipeline],
+            "context_rids": context_rids,
+        },
+        edits=[],
+        simulation={},
+        status="simulated",
+        is_agent=True,
+    )

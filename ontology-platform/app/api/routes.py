@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -9,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.agent import invoke_agent
-from app.ai.rag import search_contexts
+from app.ai.rag import audit_rag_search, search_contexts
 from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.audit import write_audit
@@ -311,23 +310,13 @@ def list_agent_tools(db: DbSession, actor: CurrentActor) -> AgentToolListOut:
 def search_ontology_rag(req: OntologyRagSearch, db: DbSession, actor: CurrentActor) -> OntologyRagSearchOut:
     contexts = search_contexts(db, actor, req.query, req.base_type, req.pipeline, req.limit)
     context_rids = [str(context["rid"]) for context in contexts]
-    write_audit(
+    audit_rag_search(
         db,
-        actor=f"agent:{actor.id}",
-        action_key="ai.rag.search",
-        purpose=None,
-        decision={
-            "allowed": True,
-            "query_hash": hashlib.sha256(req.query.encode("utf-8")).hexdigest(),
-            "query_length": len(req.query),
-            "base_type": req.base_type,
-            "pipeline": [step.model_dump() for step in req.pipeline],
-            "context_rids": context_rids,
-        },
-        edits=[],
-        simulation={},
-        status="simulated",
-        is_agent=True,
+        actor,
+        query=req.query,
+        base_type=req.base_type,
+        pipeline=req.pipeline,
+        context_rids=context_rids,
     )
     db.commit()
     return OntologyRagSearchOut(contexts=[OntologyRagContextOut(**context) for context in contexts])

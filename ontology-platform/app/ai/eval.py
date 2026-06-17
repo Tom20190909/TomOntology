@@ -1,20 +1,32 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.agent import invoke_agent
+from app.ai.rag import audit_rag_search, search_contexts
 from app.api.deps import USERS
 from app.core import edit_engine, policy
 from app.core import edits as E
-from app.models import ActionTypeModel, AgentToolBindingModel, ApprovalRequestModel, EditLogModel
+from app.models import (
+    ActionTypeModel,
+    AgentToolBindingModel,
+    ApprovalRequestModel,
+    AuditLogModel,
+    EditLogModel,
+    ObjectModel,
+    OntologyVectorProjectionModel,
+)
 from app.projections.worker import run_projection_once
 from app.schemas import Actor, AgentInvokeRequest
 
 EvalCase = dict[str, Any]
 EvalReport = dict[str, Any]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _case(name: str, passed: bool, details: dict[str, Any]) -> EvalCase:
@@ -212,6 +224,125 @@ def _duplicate_t1_draft_reuses_approval(db: Session) -> EvalCase:
     )
 
 
+def _audit_edit_logs_not_global(_db: Session) -> EvalCase:
+    alice_allowed = policy.can_read_audit_logs(USERS["alice"])
+    bob_allowed = policy.can_read_audit_logs(USERS["bob"])
+    return _case(
+        "audit_edit_logs_not_global",
+        not alice_allowed and bob_allowed,
+        {"alice_allowed": alice_allowed, "bob_allowed": bob_allowed},
+    )
+
+
+def _rag_projection_omits_sensitive_text(db: Session) -> EvalCase:
+    rid = "ri.person.eval-sensitive"
+    if db.get(ObjectModel, rid) is None:
+        edits = [
+            E.create(
+                "Person",
+                primary_key={"employee_id": "E-EVAL-RAG"},
+                properties={
+                    "name": "Eval Sensitive Subject",
+                    "email": "eval.sensitive@example.test",
+                    "status": "eval-active",
+                    "department": "security",
+                    "salaryBand": "EVALCONF",
+                },
+                security={"classification": "internal"},
+                rid=rid,
+            )
+        ]
+    else:
+        edits = [
+            E.modify(rid, "status", "eval-active"),
+            E.modify(rid, "salaryBand", "EVALCONF"),
+        ]
+    applied = edit_engine.apply(
+        db,
+        edits,
+        actor="bob",
+        action_key="eval.rag_sensitive_projection",
+        idempotency_key=None,
+    )
+    if applied:
+        run_projection_once(db)
+        db.commit()
+    projection = db.get(OntologyVectorProjectionModel, rid)
+    content_json = json.dumps(projection.content if projection is not None else {}, sort_keys=True)
+    text = projection.text if projection is not None else ""
+    return _case(
+        "rag_projection_omits_sensitive_text",
+        projection is not None and "EVALCONF" not in text and "EVALCONF" not in content_json,
+        {"projection_exists": projection is not None, "text_contains_sensitive": "EVALCONF" in text},
+    )
+
+
+def _direct_rag_search_audited(db: Session) -> EvalCase:
+    _project_eval_context(db)
+    contexts = search_contexts(db, USERS["bob"], "CRM Prod", "Asset", [], 5)
+    context_rids = [str(context["rid"]) for context in contexts]
+    audit = audit_rag_search(
+        db,
+        USERS["bob"],
+        query="CRM Prod",
+        base_type="Asset",
+        pipeline=[],
+        context_rids=context_rids,
+    )
+    db.commit()
+    persisted = db.get(AuditLogModel, audit.id)
+    decision = persisted.decision if persisted is not None else {}
+    return _case(
+        "direct_rag_search_audited",
+        persisted is not None
+        and persisted.is_agent
+        and persisted.action_key == "ai.rag.search"
+        and decision.get("context_rids") == ["ri.asset.crm"]
+        and "query_hash" in decision
+        and "query" not in decision,
+        {
+            "audit_id": audit.id,
+            "context_rids": decision.get("context_rids"),
+            "has_query_hash": "query_hash" in decision,
+        },
+    )
+
+
+def _denied_action_has_no_context_prefetch(db: Session) -> EvalCase:
+    result = invoke_agent(
+        db,
+        USERS["alice"],
+        AgentInvokeRequest(
+            task="CRM Prod",
+            autonomy_tier="T1",
+            action_key="asset.revoke_access",
+            action_input={
+                "person_rid": "ri.person.lina",
+                "asset_rid": "ri.asset.wiki",
+                "reason": "offline eval denied action prefetch guard",
+            },
+        ),
+    )
+    audit = db.get(AuditLogModel, result.audit_id) if result.audit_id is not None else None
+    decision = audit.decision if audit is not None else {}
+    return _case(
+        "denied_action_has_no_context_prefetch",
+        result.status == "denied" and "context_rids" not in decision,
+        {"status": result.status, "decision_keys": sorted(decision)},
+    )
+
+
+def _vector_projection_migration_has_rls(_db: Session) -> EvalCase:
+    migration = PROJECT_ROOT / "migrations" / "versions" / "0016_ontology_vector_projection.py"
+    text = migration.read_text(encoding="utf-8")
+    return _case(
+        "vector_projection_migration_has_rls",
+        "ALTER TABLE ontology_vector_projection ENABLE ROW LEVEL SECURITY" in text
+        and "CREATE POLICY ontology_vector_projection_visibility" in text,
+        {"migration": str(migration.relative_to(PROJECT_ROOT))},
+    )
+
+
 def run_offline_eval(db: Session) -> EvalReport:
     cases = [
         _tool_permission_accuracy(db),
@@ -220,6 +351,11 @@ def run_offline_eval(db: Session) -> EvalReport:
         _t1_draft_does_not_apply_edits(db),
         _function_tool_binding_forbid(db),
         _duplicate_t1_draft_reuses_approval(db),
+        _audit_edit_logs_not_global(db),
+        _rag_projection_omits_sensitive_text(db),
+        _direct_rag_search_audited(db),
+        _denied_action_has_no_context_prefetch(db),
+        _vector_projection_migration_has_rls(db),
     ]
     passed_count = sum(1 for case in cases if case["passed"])
     failed_count = len(cases) - passed_count
