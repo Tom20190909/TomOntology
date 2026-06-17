@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     ActionTypeModel,
+    AgentToolBindingModel,
     LinkModel,
     LinkTypeModel,
     ObjectModel,
@@ -152,6 +153,33 @@ ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
     ),
 ]
 
+AGENT_TOOL_BINDINGS: list[tuple[str, str, str, str, str, str]] = [
+    (
+        "tool.action.access_request_review",
+        "access.request_review",
+        "Request Access Review",
+        "Draft or submit an access review request for a visible Person.",
+        "T1",
+        "medium",
+    ),
+    (
+        "tool.action.risk_mark_false_positive",
+        "risk.mark_false_positive",
+        "Mark Finding False Positive",
+        "Draft or submit a false-positive disposition for a visible RiskFinding.",
+        "T1",
+        "medium",
+    ),
+    (
+        "tool.action.asset_revoke_access",
+        "asset.revoke_access",
+        "Revoke Asset Access",
+        "Draft a revocation of a person's access to a visible Asset. Approval may be required.",
+        "T1",
+        "high",
+    ),
+]
+
 
 def seed(db: Session) -> None:
     for key, name, defn in OBJECT_TYPES:
@@ -175,6 +203,24 @@ def seed(db: Session) -> None:
             db.add(ActionTypeModel(key=k, display_name=name, target_type=tt, definition=action_defn))
 
     db.flush()
+
+    for key, action_key, display_name, description, autonomy_tier, risk_tier in AGENT_TOOL_BINDINGS:
+        if db.get(AgentToolBindingModel, key) is None:
+            action = db.get(ActionTypeModel, action_key)
+            if action is not None:
+                db.add(
+                    AgentToolBindingModel(
+                        key=key,
+                        binding_type="action",
+                        bound_to=action_key,
+                        display_name=display_name,
+                        description_for_llm=description,
+                        input_schema=action.definition.get("input", {}),
+                        autonomy_tier=autonomy_tier,
+                        risk_tier=risk_tier,
+                        enabled=True,
+                    )
+                )
 
     if db.execute(select(ObjectModel.rid)).first():
         db.commit()

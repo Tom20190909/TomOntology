@@ -201,3 +201,19 @@ class ActionResult(BaseModel):
     reason: str | None = None
     audit_id: int | None = None
     approval_id: int | None = None
+
+
+# ------------------------------------------------------------------ AI tools
+class AgentToolOut(BaseModel):
+    key: str
+    binding_type: Literal["action", "function"]
+    bound_to: str
+    display_name: str
+    description_for_llm: str
+    input_schema: dict[str, Any] = {}
+    autonomy_tier: Literal["T0", "T1", "T2", "T3"]
+    risk_tier: Literal["low", "medium", "high", "critical"]
+
+
+class AgentToolListOut(BaseModel):
+    tools: list[AgentToolOut] = []

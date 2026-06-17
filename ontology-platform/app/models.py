@@ -90,6 +90,28 @@ class ActionTypeModel(Base):
     definition: Mapped[dict] = mapped_column(JSON, default=dict)  # input schema, approval, function key
 
 
+class AgentToolBindingModel(Base):
+    __tablename__ = "agent_tool_binding"
+    __table_args__ = (
+        UniqueConstraint("binding_type", "bound_to", name="uq_agent_tool_binding_bound_to"),
+        CheckConstraint("binding_type IN ('action', 'function')", name="ck_agent_tool_binding_type"),
+        CheckConstraint("autonomy_tier IN ('T0', 'T1', 'T2', 'T3')", name="ck_agent_tool_binding_autonomy"),
+        CheckConstraint("risk_tier IN ('low', 'medium', 'high', 'critical')", name="ck_agent_tool_binding_risk"),
+        Index("ix_agent_tool_binding_enabled", "enabled"),
+    )
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    binding_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    bound_to: Mapped[str] = mapped_column(String(128), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    description_for_llm: Mapped[str] = mapped_column(Text, nullable=False)
+    input_schema: Mapped[dict] = mapped_column(JSON, default=dict)
+    autonomy_tier: Mapped[str] = mapped_column(String(8), nullable=False)
+    risk_tier: Mapped[str] = mapped_column(String(32), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class OntologyPackageModel(Base):
     __tablename__ = "ontology_package"
     name: Mapped[str] = mapped_column(Text, primary_key=True)

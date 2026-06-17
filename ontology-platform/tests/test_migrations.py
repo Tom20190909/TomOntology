@@ -50,6 +50,9 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "approval_request",
         "iam_access_grant",
         "writeback_attempt",
+        "objectset_subscription",
+        "alert_event",
+        "agent_tool_binding",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}
@@ -315,6 +318,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE INDEX ix_outbox_published_id" in rendered
     assert "ALTER TABLE object_search_projection ENABLE ROW LEVEL SECURITY" in rendered
     assert "CREATE POLICY object_search_projection_visibility" in rendered
+    assert "CREATE TABLE agent_tool_binding" in rendered
+    assert "ck_agent_tool_binding_autonomy" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

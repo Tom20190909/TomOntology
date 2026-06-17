@@ -23,6 +23,7 @@ from app.ingest.jdbc_connector import pull_jdbc_source
 from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
+    AgentToolBindingModel,
     ApprovalRequestModel,
     AuditLogModel,
     EditLogModel,
@@ -36,6 +37,8 @@ from app.schemas import (
     ActionInvoke,
     ActionResult,
     Actor,
+    AgentToolListOut,
+    AgentToolOut,
     ObjectOut,
     ObjectSetQuery,
     ObjectSetResult,
@@ -254,6 +257,46 @@ def pull_source(source_key: str, db: DbSession, actor: CurrentActor, response: R
 @router.post("/objectsets/query", response_model=ObjectSetResult)
 def query_objectset(q: ObjectSetQuery, db: DbSession, actor: CurrentActor) -> ObjectSetResult:
     return objectset.evaluate(db, q.base_type, q.pipeline, actor, q.limit)
+
+
+# ----------------------------------------------------------------- AI tools
+def _agent_tool_out(binding: AgentToolBindingModel, action: ActionTypeModel | None = None) -> AgentToolOut:
+    input_schema = binding.input_schema
+    if action is not None and not input_schema:
+        input_schema = action.definition.get("input", {})
+    return AgentToolOut(
+        key=binding.bound_to,
+        binding_type=cast(Literal["action", "function"], binding.binding_type),
+        bound_to=binding.bound_to,
+        display_name=binding.display_name,
+        description_for_llm=binding.description_for_llm,
+        input_schema=input_schema,
+        autonomy_tier=cast(Literal["T0", "T1", "T2", "T3"], binding.autonomy_tier),
+        risk_tier=cast(Literal["low", "medium", "high", "critical"], binding.risk_tier),
+    )
+
+
+@router.get("/ai/tools", response_model=AgentToolListOut)
+def list_agent_tools(db: DbSession, actor: CurrentActor) -> AgentToolListOut:
+    bindings = (
+        db.execute(
+            select(AgentToolBindingModel)
+            .where(AgentToolBindingModel.enabled.is_(True))
+            .order_by(AgentToolBindingModel.key)
+        )
+        .scalars()
+        .all()
+    )
+    tools: list[AgentToolOut] = []
+    for binding in bindings:
+        if binding.binding_type == "action":
+            action = db.get(ActionTypeModel, binding.bound_to)
+            if action is None or not policy.can_perform_action(actor, action.key):
+                continue
+            tools.append(_agent_tool_out(binding, action))
+        elif binding.binding_type == "function":
+            tools.append(_agent_tool_out(binding))
+    return AgentToolListOut(tools=tools)
 
 
 # ----------------------------------------------------------------- single object
