@@ -24,7 +24,14 @@ from app.models import (
 )
 
 
-def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mapping: dict[str, Any]) -> list[Edit]:
+def materialize_clean_rows(
+    db: Session,
+    batch_key: str,
+    rule_version: str,
+    mapping: dict[str, Any],
+    *,
+    tenant_key: str = "default",
+) -> list[Edit]:
     try:
         validate_mapping(db, mapping)
     except MappingValidationError as exc:
@@ -68,13 +75,13 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
 
         primary_key = _extract_mapping(row.data, mapping["primary_key"], require_values=True)
         properties = _extract_properties(row.data, mapping.get("properties", {}))
-        primary_match = _find_object_by_primary_key(db, target_type, primary_key)
+        primary_match = _find_object_by_primary_key(db, tenant_key, target_type, primary_key)
         if primary_match is not None:
             if _properties_match(primary_match, properties):
                 continue
             raise ValueError(f"strong identity conflict: {primary_match.rid}")
 
-        rid = _deterministic_rid(target_type, primary_key)
+        rid = _deterministic_rid(tenant_key, target_type, primary_key)
         existing = db.get(ObjectModel, rid)
         if existing is not None:
             if existing.primary_key == primary_key and _properties_match(existing, properties):
@@ -101,10 +108,13 @@ def materialize_clean_rows(db: Session, batch_key: str, rule_version: str, mappi
                 rid=rid,
             )
         )
-        er_candidates.extend(_weak_email_candidates(db, target_type, primary_key, properties, rid, pending_creates))
+        er_candidates.extend(
+            _weak_email_candidates(db, tenant_key, target_type, primary_key, properties, rid, pending_creates)
+        )
         pending_creates.append(
             {
                 "rid": rid,
+                "tenant_key": tenant_key,
                 "target_type": target_type,
                 "primary_key": primary_key,
                 "properties": properties,
@@ -187,8 +197,16 @@ def _extract_path(data: dict[str, Any], expr: str) -> Any:
     return current
 
 
-def _find_object_by_primary_key(db: Session, target_type: str, primary_key: dict[str, Any]) -> ObjectModel | None:
-    rows = db.execute(select(ObjectModel).where(ObjectModel.type == target_type, ObjectModel.deleted.is_(False)))
+def _find_object_by_primary_key(
+    db: Session, tenant_key: str, target_type: str, primary_key: dict[str, Any]
+) -> ObjectModel | None:
+    rows = db.execute(
+        select(ObjectModel).where(
+            ObjectModel.tenant_key == tenant_key,
+            ObjectModel.type == target_type,
+            ObjectModel.deleted.is_(False),
+        )
+    )
     for obj in rows.scalars():
         if obj.primary_key == primary_key:
             return obj
@@ -201,6 +219,7 @@ def _properties_match(obj: ObjectModel, properties: dict[str, Any]) -> bool:
 
 def _weak_email_candidates(
     db: Session,
+    tenant_key: str,
     target_type: str,
     primary_key: dict[str, Any],
     properties: dict[str, Any],
@@ -213,7 +232,13 @@ def _weak_email_candidates(
     if not isinstance(email, str) or not email:
         return []
     normalized = email.strip().lower()
-    rows = db.execute(select(ObjectModel).where(ObjectModel.type == target_type, ObjectModel.deleted.is_(False)))
+    rows = db.execute(
+        select(ObjectModel).where(
+            ObjectModel.tenant_key == tenant_key,
+            ObjectModel.type == target_type,
+            ObjectModel.deleted.is_(False),
+        )
+    )
     candidates: list[dict[str, Any]] = []
     for obj in rows.scalars():
         if obj.primary_key == primary_key:
@@ -222,7 +247,11 @@ def _weak_email_candidates(
         if isinstance(existing_email, str) and existing_email.strip().lower() == normalized:
             candidates.append(_weak_email_candidate(target_type, obj.rid, right_rid))
     for pending in pending_creates:
-        if pending.get("target_type") != target_type or pending.get("primary_key") == primary_key:
+        if (
+            pending.get("tenant_key") != tenant_key
+            or pending.get("target_type") != target_type
+            or pending.get("primary_key") == primary_key
+        ):
             continue
         pending_properties = pending.get("properties")
         if not isinstance(pending_properties, dict):
@@ -245,8 +274,8 @@ def _weak_email_candidate(target_type: str, left_rid: str, right_rid: str) -> di
     }
 
 
-def _deterministic_rid(target_type: str, primary_key: dict[str, Any]) -> str:
-    raw = json.dumps({"primary_key": primary_key, "target_type": target_type}, sort_keys=True)
+def _deterministic_rid(tenant_key: str, target_type: str, primary_key: dict[str, Any]) -> str:
+    raw = json.dumps({"primary_key": primary_key, "target_type": target_type, "tenant_key": tenant_key}, sort_keys=True)
     digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
     return f"ri.{target_type.lower()}.{digest}"
 

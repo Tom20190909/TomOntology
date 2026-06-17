@@ -290,7 +290,7 @@ def _materialize_mapping(db: Session, actor: Actor, inp: dict) -> list[Edit]:
         raise ValueError("rule_version is required")
     if not isinstance(mapping, dict):
         raise ValueError("mapping must be an object")
-    return materialize_clean_rows(db, batch_key, rule_version, mapping)
+    return materialize_clean_rows(db, batch_key, rule_version, mapping, tenant_key=actor.tenant_id)
 
 
 def _merge_identity(db: Session, actor: Actor, inp: dict) -> list[Edit]:
