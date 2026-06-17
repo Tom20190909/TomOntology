@@ -111,15 +111,27 @@ def _derived_stub(item: ObjectSetItem) -> ObjectModel:
     )
 
 
-def _derived_values(db: Session, item: ObjectSetItem) -> dict[str, tuple[object, str]]:
-    from app.ontology.functions import DERIVED
+def _derived_values(db: Session, item: ObjectSetItem) -> dict[str, tuple[object, str, list[str]]]:
+    from app.ontology.functions import DERIVED, DERIVED_EXPLAINERS
 
-    values: dict[str, tuple[object, str]] = {}
+    values: dict[str, tuple[object, str, list[str]]] = {}
     stub = _derived_stub(item)
     for key, fn in DERIVED.items():
         object_type, property_key = key.split(".", 1)
         if object_type == item["type"]:
-            values[property_key] = fn(db, stub)
+            explainer = DERIVED_EXPLAINERS.get(key)
+            if explainer is not None:
+                evaluation = explainer(db, stub)
+                raw_compartments = evaluation.get("compartments", [])
+                compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+                values[property_key] = (
+                    evaluation.get("value"),
+                    str(evaluation.get("classification", "internal")),
+                    compartments,
+                )
+            else:
+                value, classification = fn(db, stub)
+                values[property_key] = (value, classification, [])
     return values
 
 
@@ -136,23 +148,29 @@ def _visible_links_of(db: Session, rid: str, actor: Actor) -> dict[str, list[str
 
 def _materialize(db: Session, obj: ObjectModel) -> dict:
     """Stored properties + computed derived properties (with high-water security)."""
-    from app.ontology.functions import DERIVED  # lazy import to avoid cycles
+    from app.ontology.functions import DERIVED, DERIVED_EXPLAINERS  # lazy import to avoid cycles
 
     props = dict(obj.properties)
     security = dict(obj.security or {"classification": "internal"})
     # Object-level visibility uses the STORED classification. Derived properties
-    # carry their own (high-water) classification and are gated at the property
-    # level by redact_properties — so a derived 'confidential' riskScore is hidden
-    # from a lower-cleared actor without hiding the whole (internal) Person.
+    # carry their own high-water markings and are gated at the property level,
+    # so a sensitive riskScore can be hidden without hiding the Person.
     derived_levels: dict[str, str] = {}
+    derived_markings: dict[str, dict[str, Any]] = {}
     for key, fn in DERIVED.items():
         dtype, dprop = key.split(".", 1)
         if dtype == obj.type:
             value, classification = fn(db, obj)
+            explainer = DERIVED_EXPLAINERS.get(key)
+            evaluation = explainer(db, obj) if explainer is not None else None
+            raw_compartments = evaluation.get("compartments", []) if evaluation is not None else []
+            compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
             props[dprop] = value
             derived_levels[dprop] = classification
+            derived_markings[dprop] = {"classification": classification, "compartments": compartments}
     security["effective_classification"] = security.get("classification", "internal")
     security["derived_classifications"] = derived_levels
+    security["derived_markings"] = derived_markings
     return {
         "rid": obj.rid,
         "type": obj.type,
@@ -232,7 +250,11 @@ def _apply_filter(db: Session, items: list[ObjectSetItem], args: dict, actor: Ac
         if prop_type.write_mode == "derived":
             for item in type_items:
                 derived = _derived_values(db, item).get(prop)
-                if derived is not None and _matches_operator(derived[0], str(operator), value):
+                if (
+                    derived is not None
+                    and policy.can_read_marking(actor, derived[1], derived[2])
+                    and _matches_operator(derived[0], str(operator), value)
+                ):
                     matched_rids.add(str(item["rid"]))
             continue
         clause = _operator_clause(_json_property_expr(prop, prop_type.data_type), str(operator), value)
@@ -275,8 +297,8 @@ def _apply_search(db: Session, items: list[ObjectSetItem], args: dict, actor: Ac
                 ).scalars()
             )
         for item in type_items:
-            for value, classification in _derived_values(db, item).values():
-                if policy.can_read_classification(actor, classification) and q in str(value).lower():
+            for value, classification, compartments in _derived_values(db, item).values():
+                if policy.can_read_marking(actor, classification, compartments) and q in str(value).lower():
                     matched_rids.add(str(item["rid"]))
     return [item for item in items if item["rid"] in matched_rids]
 
@@ -338,13 +360,16 @@ def _visible_properties_and_security(
     properties, redactions = _visible_stored_properties(db, item, actor, property_rows)
     security = dict(item["security"])
     derived_levels: dict[str, str] = {}
-    for property_key, (value, classification) in _derived_values(db, item).items():
+    derived_markings: dict[str, dict[str, Any]] = {}
+    for property_key, (value, classification, compartments) in _derived_values(db, item).items():
         derived_levels[property_key] = classification
-        if policy.can_read_classification(actor, classification):
+        derived_markings[property_key] = {"classification": classification, "compartments": compartments}
+        if policy.can_read_marking(actor, classification, compartments):
             properties[property_key] = value
         else:
             redactions += 1
     security["derived_classifications"] = derived_levels
+    security["derived_markings"] = derived_markings
     return properties, redactions, security
 
 

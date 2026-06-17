@@ -242,6 +242,10 @@ def can_read_classification(actor: Actor, classification: str) -> bool:
     return _rank(actor.clearance) >= _rank(classification)
 
 
+def can_read_marking(actor: Actor, classification: str, compartments: list[str]) -> bool:
+    return _mandatory_ok(actor, classification, compartments)
+
+
 def install_database_policy_context(db: Session, actor: Actor) -> None:
     """Inject actor markings for PostgreSQL RLS policies."""
     if db.get_bind().dialect.name != "postgresql":
@@ -257,7 +261,12 @@ def install_database_policy_context(db: Session, actor: Actor) -> None:
     )
 
 
-def redact_properties(actor: Actor, properties: dict, property_classifications: dict[str, str]) -> tuple[dict, int]:
+def redact_properties(
+    actor: Actor,
+    properties: dict,
+    property_classifications: dict[str, str],
+    property_markings: dict[str, dict[str, Any]] | None = None,
+) -> tuple[dict, int]:
     """Drop properties whose classification exceeds the actor's clearance.
 
     Returns (visible_properties, redaction_count). We never leak the value of a
@@ -265,8 +274,16 @@ def redact_properties(actor: Actor, properties: dict, property_classifications: 
     """
     visible, redactions = {}, 0
     for name, value in properties.items():
-        level = property_classifications.get(name, "internal")
-        if can_read_classification(actor, level):
+        marking = (property_markings or {}).get(name)
+        if marking is not None:
+            level = str(marking.get("classification", property_classifications.get(name, "internal")))
+            raw_compartments = marking.get("compartments", [])
+            compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+            allowed = can_read_marking(actor, level, compartments)
+        else:
+            level = property_classifications.get(name, "internal")
+            allowed = can_read_classification(actor, level)
+        if allowed:
             visible[name] = value
         else:
             redactions += 1

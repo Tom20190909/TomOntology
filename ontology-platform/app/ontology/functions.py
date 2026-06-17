@@ -7,6 +7,7 @@ Edits — it never mutates the DB directly. The Edit Engine applies the result.
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable
 from typing import Any
 
@@ -14,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import edits as E
+from app.core import policy
 from app.core.edits import Edit
 from app.ingest.quality import evaluate_quality_rules
 from app.mapping.materialize import materialize_clean_rows
@@ -28,22 +30,68 @@ from app.models import (
 )
 from app.schemas import Actor, RawBatchCreate, SourceCreate
 
-
 # ----------------------------------------------------------- derived properties
+RISK_SCORE_RULE_VERSION = "Person.riskScore.v1"
+
+
+def _risk_score_evaluation(db: Session, obj: ObjectModel) -> dict[str, Any]:
+    rows = (
+        db.execute(
+            select(LinkModel.to_rid, ObjectModel.type, ObjectModel.security)
+            .join(ObjectModel, ObjectModel.rid == LinkModel.to_rid)
+            .where(LinkModel.from_rid == obj.rid, LinkModel.link_type == "accessedAsset")
+            .order_by(LinkModel.to_rid)
+        )
+        .mappings()
+        .all()
+    )
+    dependency_facts: list[dict[str, Any]] = []
+    levels = ["confidential"]
+    compartments: set[str] = set()
+    for row in rows:
+        security = row["security"] or {}
+        classification = str(security.get("classification", "internal"))
+        raw_compartments = security.get("compartments", [])
+        fact_compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+        levels.append(classification)
+        compartments.update(fact_compartments)
+        dependency_facts.append(
+            {
+                "type": "link",
+                "from_rid": obj.rid,
+                "link_type": "accessedAsset",
+                "to_rid": row["to_rid"],
+                "target_type": row["type"],
+                "classification": classification,
+                "compartments": fact_compartments,
+            }
+        )
+    return {
+        "value": min(1.0, round(0.3 * len(rows), 2)),
+        "classification": policy.high_water_mark(levels),
+        "compartments": sorted(compartments),
+        "function": "Person.riskScore",
+        "rule_version": RISK_SCORE_RULE_VERSION,
+        "evaluated_at": dt.datetime.now(dt.UTC),
+        "dependency_facts": dependency_facts,
+    }
+
+
 def _person_risk_score(db: Session, obj: ObjectModel) -> tuple[float, str]:
     """riskScore = function of how many assets the person can access.
 
-    Reads Asset classifications => its security high-water mark is 'confidential'.
+    Reads Asset markings => its security marking is the high-water mark of dependencies.
     """
-    access_count = db.execute(
-        select(LinkModel.id).where(LinkModel.from_rid == obj.rid, LinkModel.link_type == "accessedAsset")
-    ).all()
-    score = min(1.0, round(0.3 * len(access_count), 2))
-    return score, "confidential"
+    evaluation = _risk_score_evaluation(db, obj)
+    return float(evaluation["value"]), str(evaluation["classification"])
 
 
 DERIVED: dict[str, Callable[[Session, ObjectModel], tuple[object, str]]] = {
     "Person.riskScore": _person_risk_score,
+}
+
+DERIVED_EXPLAINERS: dict[str, Callable[[Session, ObjectModel], dict[str, Any]]] = {
+    "Person.riskScore": _risk_score_evaluation,
 }
 
 

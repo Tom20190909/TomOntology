@@ -11,7 +11,7 @@ from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
 from app.core.audit import write_audit
 from app.core.objectset import _materialize, _property_classifications, _visible_links_of
-from app.core.provenance import explain_materialized_property
+from app.core.provenance import explain_derived_property, explain_materialized_property
 from app.db import get_db
 from app.ingest.csv_connector import pull_csv_source
 from app.ingest.jdbc_connector import pull_jdbc_source
@@ -268,7 +268,12 @@ def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
         raise HTTPException(403, "not authorized for this object")
     prop_classes = _property_classifications(db, obj.type)
     prop_classes.update(mat["security"].get("derived_classifications", {}))
-    props, _ = policy.redact_properties(actor, mat["properties"], prop_classes)
+    props, _ = policy.redact_properties(
+        actor,
+        mat["properties"],
+        prop_classes,
+        mat["security"].get("derived_markings", {}),
+    )
     return ObjectOut(
         rid=obj.rid,
         type=obj.type,
@@ -301,11 +306,25 @@ def get_property_provenance(
         raise HTTPException(403, "not authorized for this object")
     prop_classes = _property_classifications(db, obj.type)
     prop_classes.update(mat["security"].get("derived_classifications", {}))
-    if not policy.can_read_classification(actor, prop_classes.get(property_key, "internal")):
+    derived_markings = mat["security"].get("derived_markings", {})
+    derived_marking = derived_markings.get(property_key) if isinstance(derived_markings, dict) else None
+    if isinstance(derived_marking, dict):
+        raw_compartments = derived_marking.get("compartments", [])
+        compartments = [str(item) for item in raw_compartments] if isinstance(raw_compartments, list) else []
+        can_read_property = policy.can_read_marking(
+            actor,
+            str(derived_marking.get("classification", prop_classes.get(property_key, "internal"))),
+            compartments,
+        )
+    else:
+        can_read_property = policy.can_read_classification(actor, prop_classes.get(property_key, "internal"))
+    if not can_read_property:
         raise HTTPException(403, "not authorized for this property")
     if property_key not in mat["properties"]:
         raise HTTPException(404, "property not found")
     explanation = explain_materialized_property(db, obj, property_key)
+    if explanation is None:
+        explanation = explain_derived_property(db, obj, property_key)
     if explanation is None:
         raise HTTPException(404, "property provenance not found")
     return PropertyProvenanceOut(**explanation)

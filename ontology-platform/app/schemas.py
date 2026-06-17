@@ -98,13 +98,15 @@ class ObjectOut(BaseModel):
 class PropertyProvenanceOut(BaseModel):
     rid: str
     property: str
-    mapping: dict[str, Any]
-    property_mapping: dict[str, Any]
-    source: dict[str, Any]
-    raw_batch: dict[str, Any]
-    raw_row: dict[str, Any]
-    quality_decision: dict[str, Any]
+    kind: Literal["materialized", "derived"] = "materialized"
+    mapping: dict[str, Any] | None = None
+    property_mapping: dict[str, Any] | None = None
+    source: dict[str, Any] | None = None
+    raw_batch: dict[str, Any] | None = None
+    raw_row: dict[str, Any] | None = None
+    quality_decision: dict[str, Any] | None = None
     materialized_at: dt.datetime | None = None
+    derived: dict[str, Any] | None = None
 
 
 # ------------------------------------------------------------------ sources

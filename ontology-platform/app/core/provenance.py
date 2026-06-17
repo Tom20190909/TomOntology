@@ -2,12 +2,35 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import EditLogModel, MappingSpecModel, ObjectModel, RawBatchModel, RawQualityDecisionModel, RawRowModel
+
+
+def explain_derived_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
+    from app.ontology.functions import DERIVED_EXPLAINERS
+
+    key = f"{obj.type}.{property_key}"
+    explainer = DERIVED_EXPLAINERS.get(key)
+    if explainer is None:
+        return None
+    evaluation = explainer(db, obj)
+    derived = {
+        key: value
+        for key, value in evaluation.items()
+        if key in {"function", "rule_version", "classification", "compartments", "dependency_facts"}
+    }
+    derived["evaluated_at"] = evaluation.get("evaluated_at") or dt.datetime.now(dt.UTC)
+    return {
+        "rid": obj.rid,
+        "property": property_key,
+        "kind": "derived",
+        "derived": derived,
+    }
 
 
 def explain_materialized_property(db: Session, obj: ObjectModel, property_key: str) -> dict[str, Any] | None:
@@ -57,6 +80,7 @@ def explain_materialized_property(db: Session, obj: ObjectModel, property_key: s
     return {
         "rid": obj.rid,
         "property": property_key,
+        "kind": "materialized",
         "mapping": {"id": provenance["mapping_id"], "hash": provenance["mapping_hash"]},
         "property_mapping": _property_mapping(mapping_spec.spec, property_key),
         "source": {"key": provenance["source_key"], "version": provenance["source_version"]},
