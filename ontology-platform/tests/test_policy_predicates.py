@@ -30,6 +30,19 @@ def test_policy_predicate_keeps_compartments_for_query_pushdown() -> None:
     assert predicate.compartments == set()
 
 
+def test_policy_decision_cache_records_hit_metrics() -> None:
+    policy.reset_policy_decision_cache()
+
+    first = policy.object_visibility_predicate(USERS["alice"], "Asset")
+    after_first = policy.policy_decision_cache_metrics()
+    second = policy.object_visibility_predicate(USERS["alice"], "Asset")
+    after_second = policy.policy_decision_cache_metrics()
+
+    assert first is second
+    assert after_first == {"hits": 0, "misses": 1, "size": 1}
+    assert after_second == {"hits": 1, "misses": 1, "size": 1}
+
+
 def test_policy_context_sets_postgres_rls_gucs() -> None:
     bind = Mock()
     bind.dialect.name = "postgresql"

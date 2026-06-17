@@ -126,33 +126,73 @@ def _database_object_type_grants(actor: Actor) -> list[str]:
     return sorted(granted_types)
 
 
+VisibilityDecisionCacheKey = tuple[tuple[str, ...], str, tuple[str, ...], str | None]
+_VISIBILITY_DECISION_CACHE: dict[VisibilityDecisionCacheKey, ObjectVisibilityPredicate] = {}
+_VISIBILITY_CACHE_HITS = 0
+_VISIBILITY_CACHE_MISSES = 0
+
+
+def _visibility_cache_key(actor: Actor, object_type: str | None) -> VisibilityDecisionCacheKey:
+    return (tuple(sorted(actor.roles)), actor.clearance, tuple(sorted(actor.compartments)), object_type)
+
+
+def reset_policy_decision_cache() -> None:
+    global _VISIBILITY_CACHE_HITS, _VISIBILITY_CACHE_MISSES
+    _VISIBILITY_DECISION_CACHE.clear()
+    _VISIBILITY_CACHE_HITS = 0
+    _VISIBILITY_CACHE_MISSES = 0
+
+
+def policy_decision_cache_metrics() -> dict[str, int]:
+    return {
+        "hits": _VISIBILITY_CACHE_HITS,
+        "misses": _VISIBILITY_CACHE_MISSES,
+        "size": len(_VISIBILITY_DECISION_CACHE),
+    }
+
+
 def object_visibility_predicate(actor: Actor, object_type: str | None = None) -> ObjectVisibilityPredicate:
+    global _VISIBILITY_CACHE_HITS, _VISIBILITY_CACHE_MISSES
     with tracer.start_as_current_span("policy.decide") as span:
         span.set_attribute("actor.id", actor.id)
         if object_type is not None:
             span.set_attribute("object.type", object_type)
+        cache_key = _visibility_cache_key(actor, object_type)
+        cached = _VISIBILITY_DECISION_CACHE.get(cache_key)
+        if cached is not None:
+            _VISIBILITY_CACHE_HITS += 1
+            span.set_attribute("policy.cache_hit", True)
+            span.set_attribute("policy.allowed", cached.allowed)
+            return cached
+
+        _VISIBILITY_CACHE_MISSES += 1
+        span.set_attribute("policy.cache_hit", False)
         granted_types = _discretionary_object_types(actor)
         object_types: set[str] | None
         if granted_types is not None:
             object_types = {object_type} if object_type is not None else granted_types
             if object_type is not None and object_type not in granted_types:
                 span.set_attribute("policy.allowed", False)
-                return ObjectVisibilityPredicate(
+                predicate = ObjectVisibilityPredicate(
                     allowed=False,
                     max_classification_rank=_rank(actor.clearance),
                     compartments=set(actor.compartments),
                     object_types=object_types,
                 )
+                _VISIBILITY_DECISION_CACHE[cache_key] = predicate
+                return predicate
         else:
             object_types = {object_type} if object_type is not None else None
 
         span.set_attribute("policy.allowed", True)
-        return ObjectVisibilityPredicate(
+        predicate = ObjectVisibilityPredicate(
             allowed=True,
             max_classification_rank=_rank(actor.clearance),
             compartments=set(actor.compartments),
             object_types=object_types,
         )
+        _VISIBILITY_DECISION_CACHE[cache_key] = predicate
+        return predicate
 
 
 def can_see_object(actor: Actor, object_type: str, security: dict) -> bool:
