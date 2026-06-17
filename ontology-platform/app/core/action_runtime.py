@@ -84,6 +84,7 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
         needs_approval = any(lv in gate_levels for lv in target_levels)
 
         proposed_payloads = [edit_engine.audit_payload(e) for e in proposed]
+        compensation = edit_engine.compensation_plan(db, proposed)
 
         if req.dry_run:
             audit = write_audit(
@@ -152,7 +153,12 @@ def invoke(db: Session, action: ActionTypeModel, actor: Actor, req: ActionInvoke
             actor=actor.id,
             action_key=action_key,
             purpose=req.purpose,
-            decision={"allowed": True, "needs_approval": needs_approval, "approved": req.approve},
+            decision={
+                "allowed": True,
+                "needs_approval": needs_approval,
+                "approved": req.approve,
+                "compensation": compensation,
+            },
             edits=applied,
             simulation=sim,
             status="applied",

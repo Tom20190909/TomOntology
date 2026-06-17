@@ -45,6 +45,73 @@ def audit_payload(edit: Edit) -> dict:
     return edit.model_dump(exclude_none=True)
 
 
+def _compensation_payload(edit: Edit) -> dict:
+    return edit.model_dump(exclude_none=True, exclude_defaults=True)
+
+
+def _inverse_edit(db: Session, edit: Edit) -> Edit | None:
+    if edit.op == "create" and edit.rid:
+        return Edit(op="delete", target_rid=edit.rid)
+    if edit.op == "modify" and edit.target_rid and edit.property:
+        obj = db.get(ObjectModel, edit.target_rid)
+        if obj is None or edit.property not in obj.properties:
+            return None
+        return Edit(
+            op="modify",
+            target_rid=edit.target_rid,
+            property=edit.property,
+            value=obj.properties[edit.property],
+        )
+    if edit.op == "link" and edit.from_rid and edit.link_type and edit.to_rid:
+        return Edit(op="unlink", from_rid=edit.from_rid, link_type=edit.link_type, to_rid=edit.to_rid)
+    if edit.op == "unlink" and edit.from_rid and edit.link_type and edit.to_rid:
+        existing = (
+            db.execute(
+                select(LinkModel.id)
+                .where(
+                    LinkModel.from_rid == edit.from_rid,
+                    LinkModel.link_type == edit.link_type,
+                    LinkModel.to_rid == edit.to_rid,
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+        if not existing:
+            return None
+        return Edit(op="link", from_rid=edit.from_rid, link_type=edit.link_type, to_rid=edit.to_rid)
+    if edit.op == "delete" and edit.target_rid:
+        obj = db.get(ObjectModel, edit.target_rid)
+        if obj is None or obj.deleted:
+            return None
+        return Edit(
+            op="create",
+            type=obj.type,
+            rid=obj.rid,
+            primary_key=obj.primary_key,
+            properties=obj.properties,
+            security=obj.security,
+            provenance=obj.provenance,
+        )
+    return None
+
+
+def compensation_plan(db: Session, edits: list[Edit]) -> dict:
+    inverse_payloads: list[dict] = []
+    unsupported_ops: list[str] = []
+    for edit in reversed(edits):
+        inverse = _inverse_edit(db, edit)
+        if inverse is None:
+            unsupported_ops.append(edit.op)
+            continue
+        inverse_payloads.append(_compensation_payload(inverse))
+    return {
+        "available": not unsupported_ops,
+        "edits": inverse_payloads,
+        "unsupported_ops": unsupported_ops,
+    }
+
+
 def simulate(db: Session, edits: list[Edit]) -> dict:
     """Project edits onto current state and return a before/after diff."""
     changes: list[dict] = []

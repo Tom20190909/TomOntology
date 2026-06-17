@@ -64,7 +64,7 @@
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
-| P3.1 Action standard chain productionization | todo | Action -> Function -> Edits -> Apply has validation, dry-run simulation, approval, idempotency, compensation as inverse Edits, immutable audit, and no direct writes | Start by adding compensation metadata for applied Edits |
+| P3.1 Action standard chain productionization | doing | Action -> Function -> Edits -> Apply has validation, dry-run simulation, approval, idempotency, compensation as inverse Edits, immutable audit, and no direct writes | Start by adding compensation metadata for applied Edits |
 | P3.2 Approval routing API | todo | Sensitive targets enter an approval route; approval decision is auditable; approved action executes with idempotency and policy context | Start after P3.1 |
 | P3.3 IAM writeback adapter | todo | At least one source-system writeback adapter consumes confirmed Edits for `asset.revoke_access` in Approval-Gated mode and verifies source state | Start after P3.2 |
 | P3.4 Impact preview and execution status | todo | Users can see pre-execution diff and post-execution status/audit from backend APIs; frontend remains later unless requested | Start after P3.3 |
