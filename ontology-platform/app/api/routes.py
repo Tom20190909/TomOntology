@@ -320,6 +320,15 @@ def invoke_action(key: str, req: ActionInvoke, db: DbSession, actor: CurrentActo
     return action_runtime.invoke(db, action, actor, req)
 
 
+@router.post("/actions/{key}/preview", response_model=ActionResult)
+def preview_action(key: str, req: ActionInvoke, db: DbSession, actor: CurrentActor) -> ActionResult:
+    action = db.get(ActionTypeModel, key)
+    if not action:
+        raise HTTPException(404, "action type not found")
+    preview_request = ActionInvoke(input=req.input, purpose=req.purpose, dry_run=True, approve=False)
+    return action_runtime.invoke(db, action, actor, preview_request)
+
+
 def _writeback_targets(edits: list[dict]) -> list[dict[str, str]]:
     targets: list[dict[str, str]] = []
     for edit in edits:
