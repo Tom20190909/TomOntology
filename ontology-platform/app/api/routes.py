@@ -29,6 +29,7 @@ from app.models import (
     ApprovalRequestModel,
     AuditLogModel,
     EditLogModel,
+    LinkModel,
     ObjectModel,
     ObjectTypeModel,
     RawBatchModel,
@@ -359,6 +360,104 @@ def get_object(rid: str, db: DbSession, actor: CurrentActor) -> ObjectOut:
         security=_visible_derived_security(mat["security"], actor),
         provenance=public_object_provenance(obj.provenance, actor),
     )
+
+
+def _visible_object_or_none(db: Session, rid: str, actor: Actor) -> ObjectOut | None:
+    try:
+        return get_object(rid, db, actor)
+    except HTTPException as exc:
+        if exc.status_code in {403, 404}:
+            return None
+        raise
+
+
+def _visible_workbench_relationships(db: Session, rid: str, actor: Actor) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    relationships: dict[str, dict[str, list[dict[str, Any]]]] = {"outgoing": {}, "incoming": {}}
+    outgoing = db.execute(select(LinkModel).where(LinkModel.from_rid == rid).order_by(LinkModel.id)).scalars().all()
+    incoming = db.execute(select(LinkModel).where(LinkModel.to_rid == rid).order_by(LinkModel.id)).scalars().all()
+    for link in outgoing:
+        related = _visible_object_or_none(db, link.to_rid, actor)
+        if related is not None:
+            relationships["outgoing"].setdefault(link.link_type, []).append(related.model_dump())
+    for link in incoming:
+        related = _visible_object_or_none(db, link.from_rid, actor)
+        if related is not None:
+            relationships["incoming"].setdefault(link.link_type, []).append(related.model_dump())
+    return relationships
+
+
+def _workbench_actions(db: Session, object_type: str, actor: Actor) -> list[dict[str, Any]]:
+    actions = db.execute(
+        select(ActionTypeModel).where(ActionTypeModel.target_type == object_type).order_by(ActionTypeModel.key)
+    ).scalars()
+    bindings = {
+        binding.bound_to: binding
+        for binding in db.execute(
+            select(AgentToolBindingModel).where(
+                AgentToolBindingModel.binding_type == "action",
+                AgentToolBindingModel.enabled.is_(True),
+            )
+        )
+        .scalars()
+        .all()
+    }
+    visible_actions: list[dict[str, Any]] = []
+    for action in actions:
+        if action.definition.get("platform_action") is True:
+            continue
+        if not policy.can_perform_action(actor, action.key):
+            continue
+        binding = bindings.get(action.key)
+        visible_actions.append(
+            {
+                "key": action.key,
+                "display_name": action.display_name,
+                "target_type": action.target_type,
+                "input": action.definition.get("input", {}),
+                "approval_when_classification_in": action.definition.get("approval_when_classification_in", []),
+                "agent_tool": None
+                if binding is None
+                else {
+                    "key": binding.key,
+                    "autonomy_tier": binding.autonomy_tier,
+                    "risk_tier": binding.risk_tier,
+                },
+            }
+        )
+    return visible_actions
+
+
+def _workbench_recent_activity(db: Session, rid: str, actor: Actor, limit: int = 20) -> list[dict[str, Any]]:
+    rows = (
+        db.execute(
+            select(EditLogModel).where(EditLogModel.target_rid == rid).order_by(EditLogModel.id.desc()).limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "id": row.id,
+            "ts": row.ts.isoformat(),
+            "op": row.op,
+            "target": _sanitize_rids_for_actor(db, actor, row.target_rid),
+            "actor": row.actor,
+            "action": row.action_key,
+            "payload": _sanitize_rids_for_actor(db, actor, row.payload),
+        }
+        for row in rows
+    ]
+
+
+@router.get("/workbench/objects/{rid}")
+def get_workbench_object_page(rid: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    obj = get_object(rid, db, actor)
+    return {
+        "object": obj.model_dump(),
+        "relationships": _visible_workbench_relationships(db, rid, actor),
+        "actions": _workbench_actions(db, obj.type, actor),
+        "recent_activity": _workbench_recent_activity(db, rid, actor),
+    }
 
 
 @router.get("/objects/{rid}/properties/{property_key}/provenance", response_model=PropertyProvenanceOut)

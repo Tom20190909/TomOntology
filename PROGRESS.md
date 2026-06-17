@@ -121,7 +121,7 @@
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
-| P5.1 Object list/detail/relationship view | todo | Non-technical users can inspect objects and relationships without SQL/Gremlin; hidden objects/properties stay redacted by policy | Build a permissioned object page API returning redacted properties, visible relationships, available actions, and recent object history |
+| P5.1 Object list/detail/relationship view | doing | Non-technical users can inspect objects and relationships without SQL/Gremlin; hidden objects/properties stay redacted by policy | Build a permissioned object page API returning redacted properties, visible relationships, available actions, and recent object history |
 | P5.2 Investigation workbench and named ObjectSet sharing | todo | Users can visually compose, save, share, and reopen named ObjectSets for investigation and batch action | Start after P5.1 gives the workbench object affordances |
 | P5.3 Alert queue, collaboration comments, and report export | todo | Investigation -> judgment -> action loop can be handled from queued alerts with collaboration evidence | Start after P5.2 saved investigations exist |
 | P5.4 Action Console with embedded Copilot | todo | Users can launch controlled actions from the workbench, with Copilot constrained to ObjectSet/Action permissions | Start after alert/investigation context can feed Action Console |
