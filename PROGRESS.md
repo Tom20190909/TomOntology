@@ -117,7 +117,7 @@
 - Offline eval is executable and part of `make check`, covering 11 security and correctness cases for the AI plane, including route-level probes for audit/edit access and direct RAG audit.
 - Phase 4.5 DoD status: closed for backend scaffold/integration-test level. Next step: wait for confirmation before Phase 5 application workbench.
 
-## Current Milestone: Phase 5 - Application Workbench
+## Completed Milestone: Phase 5 - Application Workbench
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
@@ -135,6 +135,17 @@
 - Independent review findings closed: hidden object probing, hidden activity payloads, saved ObjectSet key enumeration, alert queue crowd-out/raw payload leakage, and Action Console denial-path coverage.
 - Deferred hardening item: comment body classification/marking support so user-entered notes can carry explicit security labels beyond current alert-level access control.
 - Phase 5 DoD status: closed for backend scaffold/API level. A React/Cytoscape UI shell remains a frontend implementation layer on top of these APIs.
+
+## Current Milestone: Phase 6 - Platformization and Scale
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| P6.1 Multi-tenant foundation and ontology package marketplace | todo | Tenant isolation is explicit; ontology packages can be installed and versioned without crossing tenant boundaries | Start with tenant registry and package install metadata, then wire tenant-scoped package visibility into ontology APIs |
+| P6.2 Branch development, impact analysis, and expand-migrate-contract merge | todo | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Start after tenant/package metadata establishes package ownership boundaries |
+| P6.3 Advanced entity resolution with probabilistic and graph context | todo | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Start after branch/impact metadata can track ER rule versions |
+| P6.4 Large-scale graph projections and traversal gates | todo | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Start after ER graph context uses projection metadata |
+| P6.5 Federated deployment, disaster recovery, and compliance evidence | todo | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start after core platform metadata stabilizes |
+| P6.6 T2/T3 AI autonomy eval gates | todo | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start only after platform governance and safety evidence are in place |
 
 ## Working Rules
 
