@@ -145,6 +145,7 @@ def invoke(
     req: ActionInvoke,
     *,
     approved_by_approval_id: int | None = None,
+    is_agent: bool = False,
 ) -> ActionResult:
     with tracer.start_as_current_span("action.invoke") as span:
         action_key = action.key
@@ -162,6 +163,7 @@ def invoke(
                 edits=[],
                 simulation={},
                 status="denied",
+                is_agent=is_agent,
             )
             db.commit()
             return ActionResult(status="denied", reason="actor lacks permission for this action", audit_id=audit.id)
@@ -183,6 +185,7 @@ def invoke(
                 edits=[],
                 simulation={},
                 status="denied",
+                is_agent=is_agent,
             )
             db.commit()
             return ActionResult(status="denied", reason=str(exc), audit_id=audit.id)
@@ -205,6 +208,7 @@ def invoke(
                 edits=[],
                 simulation={},
                 status="denied",
+                is_agent=is_agent,
             )
             db.commit()
             return ActionResult(
@@ -234,6 +238,7 @@ def invoke(
                 edits=proposed_payloads,
                 simulation=sim,
                 status="simulated",
+                is_agent=is_agent,
             )
             db.commit()
             return ActionResult(
@@ -269,6 +274,7 @@ def invoke(
                 edits=[],
                 simulation=sim,
                 status="pending_approval",
+                is_agent=is_agent,
             )
             approval.audit_id = audit.id
             db.commit()
@@ -299,6 +305,7 @@ def invoke(
                     edits=[],
                     simulation=sim,
                     status="denied",
+                    is_agent=is_agent,
                 )
                 db.commit()
                 return ActionResult(
@@ -325,6 +332,7 @@ def invoke(
                     edits=[],
                     simulation=sim,
                     status="denied",
+                    is_agent=is_agent,
                 )
                 db.commit()
                 return ActionResult(
@@ -355,6 +363,7 @@ def invoke(
                 edits=[],
                 simulation=sim,
                 status="denied",
+                is_agent=is_agent,
             )
             db.commit()
             return ActionResult(status="denied", reason=str(exc), audit_id=audit.id)
@@ -374,6 +383,7 @@ def invoke(
             edits=applied,
             simulation=sim,
             status="applied",
+            is_agent=is_agent,
         )
         if applied:
             _attach_audit_to_outbox(

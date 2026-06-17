@@ -65,6 +65,7 @@ def write_audit(
     edits: list[dict],
     simulation: dict,
     status: str,
+    is_agent: bool = False,
 ) -> AuditLogModel:
     _lock_audit_chain(db)
     audit_id = _next_audit_id(db)
@@ -72,7 +73,7 @@ def write_audit(
         id=audit_id,
         ts=dt.datetime.now(dt.UTC),
         actor=actor,
-        is_agent=False,
+        is_agent=is_agent,
         action_key=action_key,
         purpose=purpose,
         decision=decision,

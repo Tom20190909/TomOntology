@@ -241,3 +241,24 @@ class OntologyRagContextOut(BaseModel):
 
 class OntologyRagSearchOut(BaseModel):
     contexts: list[OntologyRagContextOut] = []
+
+
+class AgentInvokeRequest(BaseModel):
+    task: str = Field(..., min_length=1, max_length=1024)
+    autonomy_tier: Literal["T0", "T1", "T2", "T3"] = "T0"
+    base_type: str | None = None
+    pipeline: list[ObjectSetOp] = []
+    limit: int = Field(default=5, ge=1, le=20)
+    action_key: str | None = None
+    action_input: dict[str, Any] = {}
+    purpose: str | None = None
+
+
+class AgentInvokeOut(BaseModel):
+    status: Literal["completed", "drafted", "denied"]
+    autonomy_tier: Literal["T0", "T1", "T2", "T3"]
+    message: str
+    contexts: list[OntologyRagContextOut] = []
+    action: dict[str, Any] | None = None
+    audit_id: int | None = None
+    approval_id: int | None = None

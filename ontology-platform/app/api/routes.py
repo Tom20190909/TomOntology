@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.agent import invoke_agent
 from app.ai.rag import search_contexts
 from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
@@ -38,6 +39,8 @@ from app.schemas import (
     ActionInvoke,
     ActionResult,
     Actor,
+    AgentInvokeOut,
+    AgentInvokeRequest,
     AgentToolListOut,
     AgentToolOut,
     ObjectOut,
@@ -307,6 +310,11 @@ def list_agent_tools(db: DbSession, actor: CurrentActor) -> AgentToolListOut:
 def search_ontology_rag(req: OntologyRagSearch, db: DbSession, actor: CurrentActor) -> OntologyRagSearchOut:
     contexts = search_contexts(db, actor, req.query, req.base_type, req.pipeline, req.limit)
     return OntologyRagSearchOut(contexts=[OntologyRagContextOut(**context) for context in contexts])
+
+
+@router.post("/ai/agent/invoke", response_model=AgentInvokeOut)
+def invoke_ai_agent(req: AgentInvokeRequest, db: DbSession, actor: CurrentActor) -> AgentInvokeOut:
+    return invoke_agent(db, actor, req)
 
 
 # ----------------------------------------------------------------- single object

@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai.rag import search_contexts
+from app.core import action_runtime, policy
+from app.core.audit import write_audit
+from app.models import ActionTypeModel, AgentToolBindingModel, ApprovalRequestModel
+from app.schemas import ActionInvoke, Actor, AgentInvokeOut, AgentInvokeRequest, OntologyRagContextOut
+
+AGENT_ACTION_KEY = "ai.agent.invoke"
+AGENT_ACTOR_PREFIX = "agent:"
+AutonomyTier = Literal["T0", "T1", "T2", "T3"]
+TIER_RANK = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
+
+
+def _agent_actor_id(actor: Actor) -> str:
+    return f"{AGENT_ACTOR_PREFIX}{actor.id}"
+
+
+def _binding_for_action(db: Session, action_key: str) -> AgentToolBindingModel | None:
+    return db.execute(
+        select(AgentToolBindingModel).where(
+            AgentToolBindingModel.binding_type == "action",
+            AgentToolBindingModel.bound_to == action_key,
+            AgentToolBindingModel.enabled.is_(True),
+        )
+    ).scalar_one_or_none()
+
+
+def _context_outputs(contexts: list[dict]) -> list[OntologyRagContextOut]:
+    return [OntologyRagContextOut(**context) for context in contexts]
+
+
+def _audit_agent_step(
+    db: Session,
+    actor: Actor,
+    req: AgentInvokeRequest,
+    *,
+    decision: dict,
+    simulation: dict,
+    status: str,
+) -> int:
+    audit = write_audit(
+        db,
+        actor=_agent_actor_id(actor),
+        action_key=AGENT_ACTION_KEY,
+        purpose=req.purpose,
+        decision=decision,
+        edits=[],
+        simulation=simulation,
+        status=status,
+        is_agent=True,
+    )
+    return audit.id
+
+
+def _deny(db: Session, actor: Actor, req: AgentInvokeRequest, reason: str) -> AgentInvokeOut:
+    audit_id = _audit_agent_step(
+        db,
+        actor,
+        req,
+        decision={
+            "allowed": False,
+            "reason": reason,
+            "autonomy_tier": req.autonomy_tier,
+            **({"action_key": req.action_key} if req.action_key else {}),
+        },
+        simulation={},
+        status="denied",
+    )
+    db.commit()
+    return AgentInvokeOut(
+        status="denied",
+        autonomy_tier=req.autonomy_tier,
+        message=reason,
+        audit_id=audit_id,
+    )
+
+
+def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInvokeOut:
+    if req.autonomy_tier == "T0" and req.action_key is not None:
+        return _deny(db, actor, req, "T0 agents cannot draft or invoke actions")
+
+    contexts = search_contexts(db, actor, req.task, req.base_type, req.pipeline, req.limit)
+    context_rids = [str(context["rid"]) for context in contexts]
+    context_outputs = _context_outputs(contexts)
+
+    if req.action_key is None:
+        audit_id = _audit_agent_step(
+            db,
+            actor,
+            req,
+            decision={
+                "allowed": True,
+                "autonomy_tier": req.autonomy_tier,
+                "mode": "read_only",
+                "context_rids": context_rids,
+            },
+            simulation={},
+            status="simulated",
+        )
+        db.commit()
+        return AgentInvokeOut(
+            status="completed",
+            autonomy_tier=req.autonomy_tier,
+            message=f"Retrieved {len(context_outputs)} ontology context object(s).",
+            contexts=context_outputs,
+            audit_id=audit_id,
+        )
+
+    binding = _binding_for_action(db, req.action_key)
+    action = db.get(ActionTypeModel, req.action_key)
+    if binding is None or action is None:
+        return _deny(db, actor, req, "agent tool is not bound or installed")
+    if not policy.can_perform_action(actor, req.action_key):
+        return _deny(db, actor, req, "actor lacks permission for this agent tool")
+    if TIER_RANK[req.autonomy_tier] < TIER_RANK[str(binding.autonomy_tier)]:
+        return _deny(db, actor, req, "requested autonomy tier is below the tool requirement")
+
+    preview = action_runtime.invoke(
+        db,
+        action,
+        actor,
+        ActionInvoke(input=req.action_input, purpose=req.purpose, dry_run=True, approve=False),
+        is_agent=True,
+    )
+    if preview.status == "denied":
+        audit_id = _audit_agent_step(
+            db,
+            actor,
+            req,
+            decision={
+                "allowed": False,
+                "autonomy_tier": req.autonomy_tier,
+                "action_key": req.action_key,
+                "preview_audit_id": preview.audit_id,
+                "reason": preview.reason,
+            },
+            simulation=preview.simulation,
+            status="denied",
+        )
+        db.commit()
+        return AgentInvokeOut(
+            status="denied",
+            autonomy_tier=req.autonomy_tier,
+            message=preview.reason or "action preview denied",
+            contexts=context_outputs,
+            action=preview.model_dump(),
+            audit_id=audit_id,
+        )
+
+    approval = ApprovalRequestModel(
+        action_key=req.action_key,
+        requested_by=_agent_actor_id(actor),
+        request_input=req.action_input,
+        purpose=req.purpose,
+        simulation=preview.simulation,
+        status="pending",
+    )
+    db.add(approval)
+    db.flush()
+    audit_id = _audit_agent_step(
+        db,
+        actor,
+        req,
+        decision={
+            "allowed": True,
+            "autonomy_tier": req.autonomy_tier,
+            "mode": "draft_action",
+            "action_key": req.action_key,
+            "tool_binding": binding.key,
+            "risk_tier": binding.risk_tier,
+            "preview_audit_id": preview.audit_id,
+            "approval_id": approval.id,
+            "context_rids": context_rids,
+        },
+        simulation=preview.simulation,
+        status="pending_approval",
+    )
+    approval.audit_id = audit_id
+    db.commit()
+    return AgentInvokeOut(
+        status="drafted",
+        autonomy_tier=req.autonomy_tier,
+        message="Action draft was placed into the approval queue.",
+        contexts=context_outputs,
+        action=preview.model_dump(),
+        audit_id=audit_id,
+        approval_id=approval.id,
+    )

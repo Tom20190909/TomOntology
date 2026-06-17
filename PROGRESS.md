@@ -104,8 +104,8 @@
 |---|---|---|---|
 | P4.5.1 AgentToolBinding registry | done | Function/Action bindings expose typed tools with autonomy tier and risk tier; tool list is constrained by actor permissions | Done: `agent_tool_binding` metamodel/migration, MVP Action bindings, and `/ai/tools` permission-gated listing |
 | P4.5.2 Ontology RAG projection and retrieval | done | Retrieval returns typed object context with schema, source/provenance, classification, and no unauthorized objects | Done: `ontology_vector_projection` is maintained from outbox, `/ai/rag/search` uses policy-gated recall plus ObjectSet refinement, and returned contexts include visible text, schema, source, security, and redacted object payloads |
-| P4.5.3 T0 read-only Copilot and T1 drafted actions | doing | Agent reads only through ObjectSet/RAG, drafts actions through Action preview/approval, and does not apply Edits directly | Add `/ai/agent/invoke` orchestration with T0/T1 autonomy enforcement and audit |
-| P4.5.4 Offline Eval gate | todo | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Add executable eval suite and `make check` coverage |
+| P4.5.3 T0 read-only Copilot and T1 drafted actions | done | Agent reads only through ObjectSet/RAG, drafts actions through Action preview/approval, and does not apply Edits directly | Done: `/ai/agent/invoke` supports T0 policy-gated RAG and T1 Action preview-to-approval drafts with `is_agent` audit records and no direct Edit application |
+| P4.5.4 Offline Eval gate | doing | Eval covers tool accuracy, unauthorized-access attempts, and mis-action prevention; report is required before higher autonomy | Add executable eval suite and `make check` coverage |
 
 ## Working Rules
 
