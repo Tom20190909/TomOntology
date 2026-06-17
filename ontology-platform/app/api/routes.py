@@ -26,11 +26,13 @@ from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
     AgentToolBindingModel,
+    AlertEventModel,
     ApprovalRequestModel,
     AuditLogModel,
     EditLogModel,
     LinkModel,
     ObjectModel,
+    ObjectSetSubscriptionModel,
     ObjectTypeModel,
     RawBatchModel,
     SourceRegistryModel,
@@ -733,6 +735,62 @@ def preview_workbench_objectset_batch_action(
         "count": len(results),
         "results": results,
     }
+
+
+def _alert_visible_to_actor(db: Session, alert: AlertEventModel, actor: Actor) -> ObjectOut | None:
+    subscription = db.get(ObjectSetSubscriptionModel, alert.subscription_key)
+    if subscription is None or subscription.owner != actor.id:
+        return None
+    return _visible_object_or_none(db, alert.object_rid, actor)
+
+
+def _workbench_alert_out(db: Session, alert: AlertEventModel, obj: ObjectOut) -> dict[str, Any]:
+    return {
+        "id": alert.id,
+        "subscription_key": alert.subscription_key,
+        "object_rid": alert.object_rid,
+        "object_type": alert.object_type,
+        "status": alert.status,
+        "payload": alert.payload,
+        "created_at": alert.created_at.isoformat(),
+        "object": obj.model_dump(),
+    }
+
+
+@router.get("/workbench/alerts")
+def list_workbench_alerts(
+    db: DbSession,
+    actor: CurrentActor,
+    status_filter: str = "queued",
+    limit: int = 50,
+) -> dict[str, Any]:
+    rows = (
+        db.execute(
+            select(AlertEventModel)
+            .where(AlertEventModel.status == status_filter)
+            .order_by(AlertEventModel.created_at.desc(), AlertEventModel.id.desc())
+            .limit(max(1, min(limit, 100)))
+        )
+        .scalars()
+        .all()
+    )
+    alerts: list[dict[str, Any]] = []
+    for alert in rows:
+        obj = _alert_visible_to_actor(db, alert, actor)
+        if obj is not None:
+            alerts.append(_workbench_alert_out(db, alert, obj))
+    return {"alerts": alerts}
+
+
+@router.post("/workbench/alerts/{alert_id}/triage")
+def triage_workbench_alert(alert_id: int, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    alert = db.get(AlertEventModel, alert_id)
+    if alert is None or _alert_visible_to_actor(db, alert, actor) is None:
+        raise HTTPException(404, "alert not found")
+    alert.status = "triaged"
+    db.commit()
+    db.refresh(alert)
+    return {"id": alert.id, "status": alert.status}
 
 
 @router.get("/objects/{rid}/properties/{property_key}/provenance", response_model=PropertyProvenanceOut)
