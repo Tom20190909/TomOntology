@@ -7,6 +7,25 @@ from app.models import LinkModel
 from tests.test_smoke import ALICE, BOB, client
 
 
+def test_workbench_object_list_uses_objectset_policy() -> None:
+    alice = client.get("/workbench/objects", params={"object_type": "Asset"}, headers=ALICE)
+    bob = client.get(
+        "/workbench/objects",
+        params={"object_type": "Asset", "search": "crm"},
+        headers=BOB,
+    )
+
+    assert alice.status_code == 200
+    assert bob.status_code == 200
+    alice_names = {obj["properties"]["name"] for obj in alice.json()["objects"]}
+    bob_names = {obj["properties"]["name"] for obj in bob.json()["objects"]}
+    assert alice_names == {"Internal Wiki"}
+    assert "CRM Prod" not in alice_names
+    assert "Secret Vault" not in alice_names
+    assert bob_names == {"CRM Prod"}
+    assert {"Person", "Asset", "RiskFinding"} <= {item["key"] for item in alice.json()["available_types"]}
+
+
 def test_workbench_object_page_returns_policy_safe_context() -> None:
     with SessionLocal() as db:
         link = db.execute(

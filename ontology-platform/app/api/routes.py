@@ -45,6 +45,7 @@ from app.schemas import (
     AgentToolListOut,
     AgentToolOut,
     ObjectOut,
+    ObjectSetOp,
     ObjectSetQuery,
     ObjectSetResult,
     OntologyRagContextOut,
@@ -447,6 +448,36 @@ def _workbench_recent_activity(db: Session, rid: str, actor: Actor, limit: int =
         }
         for row in rows
     ]
+
+
+def _workbench_available_types(db: Session, actor: Actor) -> list[dict[str, str]]:
+    rows = db.execute(select(ObjectTypeModel).order_by(ObjectTypeModel.key)).scalars().all()
+    return [
+        {"key": row.key, "display_name": row.display_name}
+        for row in rows
+        if policy.object_visibility_predicate(actor, row.key).allowed
+    ]
+
+
+@router.get("/workbench/objects")
+def list_workbench_objects(
+    object_type: str,
+    db: DbSession,
+    actor: CurrentActor,
+    search: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    pipeline: list[ObjectSetOp] = []
+    if search:
+        pipeline.append(ObjectSetOp(op="search", args={"query": search}))
+    result = objectset.evaluate(db, object_type, pipeline, actor, max(1, min(limit, 100)))
+    return {
+        "object_type": object_type,
+        "objects": [obj.model_dump() for obj in result.objects],
+        "total": result.total,
+        "redactions": result.redactions,
+        "available_types": _workbench_available_types(db, actor),
+    }
 
 
 @router.get("/workbench/objects/{rid}")
