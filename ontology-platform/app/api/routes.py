@@ -60,6 +60,7 @@ from app.schemas import (
     RawBatchOut,
     SourceCreate,
     SourceOut,
+    WorkbenchActionConsoleCopilot,
     WorkbenchActionConsolePreview,
     WorkbenchBatchActionPreview,
     WorkbenchCommentCreate,
@@ -909,6 +910,43 @@ def preview_action_console_alert_action(
         "alert": _workbench_alert_out(db, alert, obj),
         "object": obj.model_dump(),
         "action": preview.model_dump(),
+    }
+
+
+@router.post("/workbench/action-console/alerts/{alert_id}/copilot")
+def invoke_action_console_alert_copilot(
+    alert_id: int,
+    req: WorkbenchActionConsoleCopilot,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    alert, obj = _visible_alert_with_object_or_404(db, alert_id, actor)
+    action_input = dict(req.input_overrides)
+    if req.action_key is not None:
+        action = db.get(ActionTypeModel, req.action_key)
+        if action is None:
+            raise HTTPException(404, "action type not found")
+        if action.target_type != obj.type:
+            raise HTTPException(400, "action target type does not match alert object")
+        rid_input = _RID_INPUT_BY_TARGET_TYPE.get(action.target_type, f"{action.target_type.lower()}_rid")
+        action_input[rid_input] = obj.rid
+    agent_result = invoke_agent(
+        db,
+        actor,
+        AgentInvokeRequest(
+            task=req.task,
+            autonomy_tier=req.autonomy_tier,
+            base_type=obj.type,
+            limit=req.limit,
+            action_key=req.action_key,
+            action_input=action_input,
+            purpose=req.purpose,
+        ),
+    )
+    return {
+        "alert": _workbench_alert_out(db, alert, obj),
+        "object": obj.model_dump(),
+        "agent": agent_result.model_dump(by_alias=True),
     }
 
 

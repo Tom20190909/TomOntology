@@ -208,6 +208,15 @@ class WorkbenchActionConsolePreview(BaseModel):
     input_overrides: dict[str, Any] = {}
 
 
+class WorkbenchActionConsoleCopilot(BaseModel):
+    task: str = Field(..., min_length=1, max_length=1024)
+    autonomy_tier: Literal["T0", "T1"] = "T0"
+    action_key: str | None = None
+    input_overrides: dict[str, Any] = {}
+    purpose: str | None = "workbench_action_console_copilot"
+    limit: int = Field(default=5, ge=1, le=20)
+
+
 class WorkbenchCommentCreate(BaseModel):
     body: str = Field(..., min_length=1, max_length=4000)
 

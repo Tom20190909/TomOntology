@@ -73,3 +73,53 @@ def test_action_console_previews_controlled_action_from_alert_context() -> None:
     assert body["action"]["status"] == "simulated"
     assert body["action"]["reason"].startswith("dry_run")
     assert "ri.asset.crm" in zhangwei["links"]["accessedAsset"]
+
+
+def test_action_console_copilot_drafts_action_without_applying_edits() -> None:
+    _ensure_zhangwei_crm_link()
+    subscription_key = f"bob.action-console-copilot.{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        db.add(
+            ObjectSetSubscriptionModel(
+                key=subscription_key,
+                display_name="Bob action console copilot",
+                owner="bob",
+                base_type="Asset",
+                pipeline=[],
+                actor=USERS["bob"].model_dump(),
+            )
+        )
+        db.add(
+            AlertEventModel(
+                subscription_key=subscription_key,
+                object_rid="ri.asset.crm",
+                object_type="Asset",
+                payload={"object_rid": "ri.asset.crm", "object_type": "Asset"},
+            )
+        )
+        db.commit()
+        alert = db.execute(
+            select(AlertEventModel).where(AlertEventModel.subscription_key == subscription_key)
+        ).scalar_one()
+
+    payload = {
+        "task": "Draft a CRM access revocation from the alert context",
+        "autonomy_tier": "T1",
+        "action_key": "asset.revoke_access",
+        "input_overrides": {
+            "person_rid": "ri.person.zhangwei",
+            "reason": f"console copilot {uuid.uuid4().hex}",
+        },
+        "purpose": "workbench_action_console_copilot",
+    }
+    bob_copilot = client.post(f"/workbench/action-console/alerts/{alert.id}/copilot", json=payload, headers=BOB)
+    alice_copilot = client.post(f"/workbench/action-console/alerts/{alert.id}/copilot", json=payload, headers=ALICE)
+    zhangwei = client.get("/objects/ri.person.zhangwei", headers=BOB).json()
+
+    assert bob_copilot.status_code == 200
+    assert alice_copilot.status_code == 404
+    body = bob_copilot.json()
+    assert body["agent"]["status"] == "drafted"
+    assert body["agent"]["approval_id"] is not None
+    assert body["agent"]["action"]["status"] == "simulated"
+    assert "ri.asset.crm" in zhangwei["links"]["accessedAsset"]
