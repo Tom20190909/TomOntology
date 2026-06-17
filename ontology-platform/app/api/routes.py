@@ -302,7 +302,7 @@ def list_agent_tools(db: DbSession, actor: CurrentActor) -> AgentToolListOut:
             if action is None or not policy.can_perform_action(actor, action.key):
                 continue
             tools.append(_agent_tool_out(binding, action))
-        elif binding.binding_type == "function":
+        elif binding.binding_type == "function" and policy.can_use_agent_function(actor, binding.bound_to):
             tools.append(_agent_tool_out(binding))
     return AgentToolListOut(tools=tools)
 

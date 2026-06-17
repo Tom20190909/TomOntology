@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.db import SessionLocal
+from app.models import AgentToolBindingModel
 from tests.test_smoke import ALICE, BOB, client
 
 
@@ -35,3 +37,28 @@ def test_agent_tool_list_is_constrained_by_action_permissions() -> None:
         "asset_rid": "Asset",
         "reason": "string",
     }
+
+
+def test_function_agent_tool_bindings_fail_closed_without_grant() -> None:
+    with SessionLocal() as db:
+        if db.get(AgentToolBindingModel, "tool.function.internal_probe") is None:
+            db.add(
+                AgentToolBindingModel(
+                    key="tool.function.internal_probe",
+                    binding_type="function",
+                    bound_to="function.internal_probe",
+                    display_name="Internal Probe",
+                    description_for_llm="Internal function binding used by policy tests.",
+                    input_schema={"rid": "Object"},
+                    autonomy_tier="T0",
+                    risk_tier="low",
+                    enabled=True,
+                )
+            )
+            db.commit()
+
+    carol_tools = client.get("/ai/tools", headers={"X-Actor-Id": "carol"}).json()["tools"]
+    bob_tools = client.get("/ai/tools", headers=BOB).json()["tools"]
+
+    assert "function.internal_probe" not in {tool["key"] for tool in carol_tools}
+    assert "function.internal_probe" in {tool["key"] for tool in bob_tools}

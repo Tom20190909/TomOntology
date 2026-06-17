@@ -45,6 +45,10 @@ ROLE_ACTION_GRANTS: dict[str, set[str]] = {
     },
 }
 
+ROLE_FUNCTION_GRANTS: dict[str, set[str]] = {
+    "admin": {"*"},
+}
+
 
 @dataclass(frozen=True)
 class ObjectVisibilityPredicate:
@@ -305,3 +309,11 @@ def can_perform_action(actor: Actor, action_key: str) -> bool:
 
 def can_read_audit_logs(actor: Actor) -> bool:
     return "admin" in actor.roles or "auditor" in actor.roles
+
+
+def can_use_agent_function(actor: Actor, function_key: str) -> bool:
+    for role in actor.roles:
+        grants = ROLE_FUNCTION_GRANTS.get(role, set())
+        if "*" in grants or function_key in grants:
+            return True
+    return False
