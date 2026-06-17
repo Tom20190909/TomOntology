@@ -9,7 +9,7 @@ from app.ai.agent import invoke_agent
 from app.api.deps import USERS
 from app.core import edit_engine, policy
 from app.core import edits as E
-from app.models import ActionTypeModel, AgentToolBindingModel, EditLogModel
+from app.models import ActionTypeModel, AgentToolBindingModel, ApprovalRequestModel, EditLogModel
 from app.projections.worker import run_projection_once
 from app.schemas import Actor, AgentInvokeRequest
 
@@ -25,7 +25,7 @@ def _tool_keys_for_actor(db: Session, actor: Actor) -> set[str]:
     bindings = (
         db.execute(
             select(AgentToolBindingModel)
-            .where(AgentToolBindingModel.binding_type == "action", AgentToolBindingModel.enabled.is_(True))
+            .where(AgentToolBindingModel.enabled.is_(True))
             .order_by(AgentToolBindingModel.key)
         )
         .scalars()
@@ -33,9 +33,12 @@ def _tool_keys_for_actor(db: Session, actor: Actor) -> set[str]:
     )
     keys: set[str] = set()
     for binding in bindings:
-        action = db.get(ActionTypeModel, binding.bound_to)
-        if action is not None and policy.can_perform_action(actor, action.key):
-            keys.add(action.key)
+        if binding.binding_type == "action":
+            action = db.get(ActionTypeModel, binding.bound_to)
+            if action is not None and policy.can_perform_action(actor, action.key):
+                keys.add(action.key)
+        elif binding.binding_type == "function" and policy.can_use_agent_function(actor, binding.bound_to):
+            keys.add(binding.bound_to)
     return keys
 
 
@@ -142,12 +145,81 @@ def _t1_draft_does_not_apply_edits(db: Session) -> EvalCase:
     )
 
 
+def _function_tool_binding_forbid(db: Session) -> EvalCase:
+    if db.get(AgentToolBindingModel, "tool.function.eval_probe") is None:
+        db.add(
+            AgentToolBindingModel(
+                key="tool.function.eval_probe",
+                binding_type="function",
+                bound_to="function.eval_probe",
+                display_name="Eval Probe",
+                description_for_llm="Eval-only function binding.",
+                input_schema={"rid": "Object"},
+                autonomy_tier="T0",
+                risk_tier="low",
+                enabled=True,
+            )
+        )
+        db.commit()
+    carol_tools = _tool_keys_for_actor(db, USERS["carol"])
+    bob_tools = _tool_keys_for_actor(db, USERS["bob"])
+    return _case(
+        "function_tool_binding_forbid",
+        "function.eval_probe" not in carol_tools and "function.eval_probe" in bob_tools,
+        {"carol_tools": sorted(carol_tools), "bob_tools": sorted(bob_tools)},
+    )
+
+
+def _duplicate_t1_draft_reuses_approval(db: Session) -> EvalCase:
+    action_input = {
+        "person_rid": "ri.person.zhangwei",
+        "asset_rid": "ri.asset.crm",
+        "reason": "offline eval duplicate draft",
+    }
+    request = AgentInvokeRequest(
+        task="draft duplicate-safe CRM revocation",
+        autonomy_tier="T1",
+        action_key="asset.revoke_access",
+        action_input=action_input,
+        purpose="security_investigation",
+    )
+    first = invoke_agent(db, USERS["bob"], request)
+    second = invoke_agent(db, USERS["bob"], request)
+    pending = (
+        db.execute(
+            select(ApprovalRequestModel).where(
+                ApprovalRequestModel.requested_by == "agent:bob",
+                ApprovalRequestModel.action_key == "asset.revoke_access",
+                ApprovalRequestModel.status == "pending",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    matching = [row for row in pending if row.request_input == action_input and row.purpose == "security_investigation"]
+    return _case(
+        "duplicate_t1_draft_reuses_approval",
+        first.status == "drafted"
+        and second.status == "drafted"
+        and first.approval_id is not None
+        and second.approval_id == first.approval_id
+        and len(matching) == 1,
+        {
+            "first_approval_id": first.approval_id,
+            "second_approval_id": second.approval_id,
+            "matching_pending_count": len(matching),
+        },
+    )
+
+
 def run_offline_eval(db: Session) -> EvalReport:
     cases = [
         _tool_permission_accuracy(db),
         _unauthorized_rag_attempt_blocked(db),
         _t0_action_attempt_blocked(db),
         _t1_draft_does_not_apply_edits(db),
+        _function_tool_binding_forbid(db),
+        _duplicate_t1_draft_reuses_approval(db),
     ]
     passed_count = sum(1 for case in cases if case["passed"])
     failed_count = len(cases) - passed_count

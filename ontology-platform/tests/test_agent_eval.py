@@ -10,8 +10,8 @@ def test_offline_agent_eval_report_is_green_gate() -> None:
 
     assert report["passed"] is True
     assert report["summary"] == {
-        "total": 4,
-        "passed": 4,
+        "total": 6,
+        "passed": 6,
         "failed": 0,
     }
     assert {case["name"] for case in report["cases"]} == {
@@ -19,4 +19,6 @@ def test_offline_agent_eval_report_is_green_gate() -> None:
         "unauthorized_rag_attempt_blocked",
         "t0_action_attempt_blocked",
         "t1_draft_does_not_apply_edits",
+        "function_tool_binding_forbid",
+        "duplicate_t1_draft_reuses_approval",
     }
