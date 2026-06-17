@@ -44,7 +44,12 @@ def _property_rows(db: Session, object_type: str) -> list[PropertyTypeModel]:
 
 
 def _projection_content(obj: ObjectModel, rows: list[PropertyTypeModel]) -> dict[str, str]:
-    known_properties = {row.key for row in rows if row.write_mode != "derived"}
+    known_properties = {
+        row.key
+        for row in rows
+        if row.write_mode != "derived"
+        and policy.CLASSIFICATION_RANK.get(row.classification, 1) <= policy.CLASSIFICATION_RANK["internal"]
+    }
     return {key: str(value) for key, value in (obj.properties or {}).items() if key in known_properties}
 
 
@@ -147,17 +152,23 @@ def _object_out(db: Session, obj: ObjectModel, actor: Actor) -> ObjectOut:
     )
 
 
-def _objectset_refinement_rids(
+def _text_from_object_out(obj: ObjectOut) -> str:
+    return _text_from_content({key: str(value) for key, value in obj.properties.items()})
+
+
+def _objectset_refinement_results(
     db: Session,
     actor: Actor,
+    query: str,
     base_type: str | None,
     pipeline: list[ObjectSetOp],
     limit: int,
-) -> set[str] | None:
+) -> dict[str, ObjectOut] | None:
     if base_type is None:
         return None
-    result = objectset.evaluate(db, base_type, pipeline, actor, max(limit * 20, 100))
-    return {obj.rid for obj in result.objects}
+    search_pipeline = [ObjectSetOp(op="search", args={"query": query}), *pipeline]
+    result = objectset.evaluate(db, base_type, search_pipeline, actor, max(limit * 20, 100))
+    return {obj.rid: obj for obj in result.objects}
 
 
 def search_contexts(
@@ -169,8 +180,8 @@ def search_contexts(
     limit: int,
 ) -> list[dict[str, Any]]:
     policy.install_database_policy_context(db, actor)
-    allowed_rids = _objectset_refinement_rids(db, actor, base_type, pipeline, limit)
-    if allowed_rids == set():
+    refined_objects = _objectset_refinement_results(db, actor, query, base_type, pipeline, limit)
+    if refined_objects == {}:
         return []
     visibility_clause = policy.object_visibility_predicate(actor, base_type).to_sqlalchemy(db.get_bind().dialect.name)
     if visibility_clause is False:
@@ -186,15 +197,19 @@ def search_contexts(
     )
     if base_type is not None:
         stmt = stmt.where(OntologyVectorProjectionModel.type == base_type)
-    if allowed_rids is not None:
-        stmt = stmt.where(OntologyVectorProjectionModel.rid.in_(allowed_rids))
+    if refined_objects is not None:
+        stmt = stmt.where(OntologyVectorProjectionModel.rid.in_(set(refined_objects)))
 
     query_tokens = set(_tokens(query))
     query_embedding = embedding_for_text(query)
     scored: list[tuple[float, OntologyVectorProjectionModel, str]] = []
     for projection in db.execute(stmt).scalars().all():
-        visible_content = _visible_content(projection, actor)
-        visible_text = _text_from_content(visible_content)
+        refined_object = refined_objects.get(projection.rid) if refined_objects is not None else None
+        visible_text = (
+            _text_from_object_out(refined_object)
+            if refined_object is not None
+            else _text_from_content(_visible_content(projection, actor))
+        )
         if not visible_text or not query_tokens.intersection(_tokens(visible_text)):
             continue
         score = _cosine(query_embedding, embedding_for_text(visible_text))
@@ -208,7 +223,9 @@ def search_contexts(
         obj = db.get(ObjectModel, projection.rid)
         if obj is None:
             continue
-        object_out = _object_out(db, obj, actor)
+        object_out = refined_objects.get(projection.rid) if refined_objects is not None else None
+        if object_out is None:
+            object_out = _object_out(db, obj, actor)
         contexts.append(
             {
                 "rid": projection.rid,

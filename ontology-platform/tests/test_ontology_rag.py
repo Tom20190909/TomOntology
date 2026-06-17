@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
+
 from app.core import edit_engine
 from app.core import edits as E
 from app.db import SessionLocal
-from app.models import ObjectModel
+from app.models import ObjectModel, OntologyVectorProjectionModel
 from app.projections.worker import run_projection_once
 from tests.test_smoke import ALICE, BOB, client
 
@@ -91,6 +93,11 @@ def test_ontology_rag_does_not_recall_unauthorized_objects() -> None:
 
 def test_ontology_rag_scores_only_readable_properties_and_refines_with_objectset() -> None:
     hidden_salary_rid = _project_hidden_salary_person()
+    with SessionLocal() as db:
+        projection = db.get(OntologyVectorProjectionModel, hidden_salary_rid)
+        assert projection is not None
+        assert "RAGCONF" not in projection.text
+        assert "RAGCONF" not in json.dumps(projection.content)
 
     alice_hidden_salary = client.post(
         "/ai/rag/search",

@@ -23,6 +23,11 @@ def _json_type() -> sa.types.TypeEngine[object]:
     return sa.JSON()
 
 
+def _pg_only(fn) -> None:
+    if op.get_context().dialect.name == "postgresql":
+        fn()
+
+
 def upgrade() -> None:
     op.create_table(
         "ontology_vector_projection",
@@ -50,8 +55,38 @@ def upgrade() -> None:
         ["projected_outbox_id"],
     )
 
+    def pg_rls() -> None:
+        op.execute("ALTER TABLE ontology_vector_projection ENABLE ROW LEVEL SECURITY")
+        op.execute(
+            """
+            CREATE POLICY ontology_vector_projection_visibility ON ontology_vector_projection
+              USING (
+                ontology_vector_projection.deleted = false
+                AND classification_rank(security->>'classification')
+                    <= COALESCE(NULLIF(current_setting('app.clearance', true), '')::int, -1)
+                AND COALESCE(security->'compartments', '[]'::jsonb)
+                    <@ COALESCE(NULLIF(current_setting('app.compartments', true), '')::jsonb, '[]'::jsonb)
+                AND (
+                  COALESCE(NULLIF(current_setting('app.object_types', true), '')::jsonb, '[]'::jsonb) ? '*'
+                  OR ontology_vector_projection.type IN (
+                    SELECT jsonb_array_elements_text(
+                      COALESCE(NULLIF(current_setting('app.object_types', true), '')::jsonb, '[]'::jsonb)
+                    )
+                  )
+                )
+              )
+            """
+        )
+
+    _pg_only(pg_rls)
+
 
 def downgrade() -> None:
+    def pg_rls_down() -> None:
+        op.execute("DROP POLICY IF EXISTS ontology_vector_projection_visibility ON ontology_vector_projection")
+
+    _pg_only(pg_rls_down)
+
     op.drop_index("ix_ontology_vector_projection_projected_outbox_id", table_name="ontology_vector_projection")
     op.drop_index("ix_ontology_vector_projection_type", table_name="ontology_vector_projection")
     op.drop_table("ontology_vector_projection")

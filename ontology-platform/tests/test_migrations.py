@@ -323,6 +323,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ck_agent_tool_binding_autonomy" in rendered
     assert "CREATE TABLE ontology_vector_projection" in rendered
     assert "ix_ontology_vector_projection_projected_outbox_id" in rendered
+    assert "ALTER TABLE ontology_vector_projection ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY ontology_vector_projection_visibility" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:
