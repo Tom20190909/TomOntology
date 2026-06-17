@@ -203,13 +203,6 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
         for it in items:
             if len(visible) >= limit:
                 break
-            sec = it["security"]
-            eff = {
-                "classification": sec.get("effective_classification", sec.get("classification", "internal")),
-                "compartments": sec.get("compartments", []),
-            }
-            if not policy.can_see_object(actor, it["type"], eff):
-                continue
             prop_classes = _property_classifications(db, it["type"])
             prop_classes.update(it["security"].get("derived_classifications", {}))  # computed high-water
             props, redactions = policy.redact_properties(actor, it["properties"], prop_classes)

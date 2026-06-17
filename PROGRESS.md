@@ -49,7 +49,7 @@
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
 | P2.5.1 High-water propagation to projections and aggregates | done | Search/graph/vector projections and aggregate surfaces carry high-water classifications; aggregates cannot reveal unauthorized detail | Done: object search projections now carry per-property high-water classifications, including derived-property classifications; safe aggregate counts gate on object visibility and property readability; migration 0010 backfills existing projections |
-| P2.5.2 Predicate pushdown and decision cache | todo | No fetch-then-filter; PostgreSQL RLS/OpenSearch token filter semantics are covered; pagination remains correct; cache hit metrics exist | Start with predicate coverage for search/pagination and policy decision cache metrics |
+| P2.5.2 Predicate pushdown and decision cache | doing | No fetch-then-filter; PostgreSQL RLS/OpenSearch token filter semantics are covered; pagination remains correct; cache hit metrics exist | Start with predicate coverage for search/pagination and policy decision cache metrics |
 | P2.5.3 Policy test suite gate | todo | Each object/property has permit+forbid tests; merge gate fails without policy coverage | Start after P2.5.2 |
 
 ## Working Rules

@@ -65,6 +65,19 @@ def test_objectset_policy_predicate_filters_unauthorized_objects():
     assert "Secret Vault" not in dave_names
 
 
+def test_objectset_pagination_uses_pushed_down_visibility(monkeypatch):
+    def fail_if_post_filter_is_used(*_args, **_kwargs):
+        raise AssertionError("ObjectSet pagination must not rely on post-fetch policy filtering")
+
+    monkeypatch.setattr("app.core.policy.can_see_object", fail_if_post_filter_is_used)
+
+    body = {"base_type": "Asset", "pipeline": [], "limit": 1}
+    result = client.post("/objectsets/query", json=body, headers=ALICE).json()
+
+    assert result["total"] == 1
+    assert {obj["rid"] for obj in result["objects"]} == {"ri.asset.wiki"}
+
+
 def test_object_links_do_not_leak_hidden_targets():
     alice = client.get("/objects/ri.person.zhangwei", headers=ALICE).json()
     bob = client.get("/objects/ri.person.zhangwei", headers=BOB).json()
