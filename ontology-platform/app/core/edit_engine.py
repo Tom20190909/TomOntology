@@ -179,6 +179,8 @@ def _validate_link_edit(db: Session, edit: Edit) -> None:
     to_obj = db.get(ObjectModel, edit.to_rid)
     if from_obj is None or to_obj is None or from_obj.deleted or to_obj.deleted:
         raise ValueError("link endpoint object not found")
+    if from_obj.tenant_key != to_obj.tenant_key:
+        raise ValueError("link endpoints cross tenant boundary")
     if from_obj.type != link_type.from_type or to_obj.type != link_type.to_type:
         raise ValueError("link endpoint types do not match link type")
 
