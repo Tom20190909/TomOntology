@@ -11,12 +11,13 @@ import hashlib
 import json
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import edit_engine, policy
 from app.core.audit import write_audit
 from app.core.tracing import tracer
-from app.models import ActionTypeModel, ApprovalRequestModel, ObjectModel
+from app.models import ActionTypeModel, ApprovalRequestModel, AuditLogModel, ObjectModel, OutboxModel
 from app.ontology.functions import ACTION_FUNCTIONS
 from app.schemas import ActionInvoke, ActionResult, Actor
 
@@ -89,6 +90,34 @@ def _function_trace(action: ActionTypeModel) -> dict[str, str]:
         "key": str(action.definition.get("function_key", action.key)),
         "version": str(action.definition.get("function_version", "v1")),
     }
+
+
+def _attach_audit_to_outbox(
+    db: Session,
+    *,
+    idempotency_key: str,
+    audit: AuditLogModel,
+    approval_id: int | None,
+) -> None:
+    event = (
+        db.execute(
+            select(OutboxModel)
+            .where(OutboxModel.topic == "ontology.edits.applied")
+            .order_by(OutboxModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .first()
+    )
+    if event is None or event.payload.get("idempotency_key") != idempotency_key:
+        return
+    payload = {
+        **event.payload,
+        "audit_id": audit.id,
+    }
+    if approval_id is not None:
+        payload["approval_id"] = approval_id
+    event.payload = payload
 
 
 def invoke(
@@ -287,13 +316,14 @@ def invoke(
                 )
 
         # 5. apply (idempotent) + audit
+        idempotency_key = _idempotency_key(action_key, req.input)
         try:
             applied = edit_engine.apply(
                 db,
                 proposed,
                 actor=actor.id,
                 action_key=action_key,
-                idempotency_key=_idempotency_key(action_key, req.input),
+                idempotency_key=idempotency_key,
             )
         except ValueError as exc:
             db.rollback()
@@ -326,6 +356,13 @@ def invoke(
             simulation=sim,
             status="applied",
         )
+        if applied:
+            _attach_audit_to_outbox(
+                db,
+                idempotency_key=idempotency_key,
+                audit=audit,
+                approval_id=approval_request.id if approval_request is not None else None,
+            )
         if approval_request is not None:
             approval_request.status = "approved"
             approval_request.decided_by = actor.id

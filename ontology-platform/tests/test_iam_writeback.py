@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db import SessionLocal
-from app.models import IamAccessGrantModel, LinkModel, WritebackAttemptModel
+from app.models import (
+    IamAccessGrantModel,
+    LinkModel,
+    OutboxModel,
+    ProjectionCheckpointModel,
+    WritebackAttemptModel,
+)
 from app.writeback.iam import reconcile_iam_writeback, run_iam_writeback_once
 from tests.test_smoke import BOB, client
 
@@ -104,3 +110,53 @@ def test_failed_iam_writeback_records_compensation_inputs() -> None:
             "to_rid": "ri.asset.crm",
         }
     ]
+
+
+def test_iam_writeback_rejects_outbox_without_applied_action_audit() -> None:
+    with SessionLocal() as db:
+        max_outbox_id = db.scalar(select(func.max(OutboxModel.id))) or 0
+        checkpoint = db.get(ProjectionCheckpointModel, "writeback_iam")
+        if checkpoint is None:
+            db.add(ProjectionCheckpointModel(name="writeback_iam", last_outbox_id=max_outbox_id))
+        else:
+            checkpoint.last_outbox_id = max_outbox_id
+
+        grant = db.get(IamAccessGrantModel, ("ri.person.lina", "ri.asset.crm"))
+        if grant is None:
+            db.add(IamAccessGrantModel(person_rid="ri.person.lina", asset_rid="ri.asset.crm", active=True))
+        else:
+            grant.active = True
+        forged = OutboxModel(
+            topic="ontology.edits.applied",
+            payload={
+                "actor": "mallory",
+                "action_key": "asset.revoke_access",
+                "idempotency_key": "forged-event",
+                "edits": [
+                    {
+                        "op": "unlink",
+                        "from_rid": "ri.person.lina",
+                        "link_type": "accessedAsset",
+                        "to_rid": "ri.asset.crm",
+                    }
+                ],
+            },
+        )
+        db.add(forged)
+        db.commit()
+        forged_id = forged.id
+
+    with SessionLocal() as db:
+        result = run_iam_writeback_once(db)
+        grant = db.get(IamAccessGrantModel, ("ri.person.lina", "ri.asset.crm"))
+        attempts = (
+            db.execute(select(WritebackAttemptModel).where(WritebackAttemptModel.outbox_id == forged_id))
+            .scalars()
+            .all()
+        )
+        db.commit()
+
+    assert result.processed == 0
+    assert grant is not None
+    assert grant.active is True
+    assert attempts == []

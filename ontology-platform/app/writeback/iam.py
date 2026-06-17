@@ -7,7 +7,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AuditLogModel, IamAccessGrantModel, OutboxModel, ProjectionCheckpointModel, WritebackAttemptModel
+from app.models import (
+    ApprovalRequestModel,
+    AuditLogModel,
+    IamAccessGrantModel,
+    OutboxModel,
+    ProjectionCheckpointModel,
+    WritebackAttemptModel,
+)
 
 CHECKPOINT = "writeback_iam"
 ADAPTER = "iam"
@@ -63,6 +70,9 @@ def _process_event(db: Session, event: OutboxModel) -> int:
     payload = event.payload
     if payload.get("action_key") != "asset.revoke_access":
         return 0
+    audit = _applied_audit_for_event(db, event)
+    if audit is None:
+        return 0
     edits = payload.get("edits", [])
     if not isinstance(edits, list):
         return 0
@@ -76,9 +86,29 @@ def _process_event(db: Session, event: OutboxModel) -> int:
         to_rid = edit.get("to_rid")
         if not isinstance(from_rid, str) or not isinstance(to_rid, str):
             continue
-        _revoke_access(db, event, from_rid, to_rid)
+        _revoke_access(db, event, audit, from_rid, to_rid)
         processed += 1
     return processed
+
+
+def _applied_audit_for_event(db: Session, event: OutboxModel) -> AuditLogModel | None:
+    payload = event.payload
+    audit_id = payload.get("audit_id")
+    if not isinstance(audit_id, int):
+        return None
+    audit = db.get(AuditLogModel, audit_id)
+    if audit is None or audit.status != "applied":
+        return None
+    if audit.action_key != payload.get("action_key") or audit.edits != payload.get("edits"):
+        return None
+    if audit.decision.get("needs_approval"):
+        approval_id = payload.get("approval_id")
+        if not isinstance(approval_id, int) or audit.decision.get("approval_id") != approval_id:
+            return None
+        approval = db.get(ApprovalRequestModel, approval_id)
+        if approval is None or approval.status != "approved":
+            return None
+    return audit
 
 
 def _attempt_exists(db: Session, idempotency_key: str) -> bool:
@@ -90,7 +120,13 @@ def _attempt_exists(db: Session, idempotency_key: str) -> bool:
     )
 
 
-def _revoke_access(db: Session, event: OutboxModel, person_rid: str, asset_rid: str) -> None:
+def _revoke_access(
+    db: Session,
+    event: OutboxModel,
+    audit: AuditLogModel,
+    person_rid: str,
+    asset_rid: str,
+) -> None:
     idempotency_key = f"{ADAPTER}:{event.id}:{person_rid}:{asset_rid}"
     if _attempt_exists(db, idempotency_key):
         return
@@ -105,7 +141,7 @@ def _revoke_access(db: Session, event: OutboxModel, person_rid: str, asset_rid: 
             "failed",
             {
                 "error": "iam access grant not found",
-                "compensation": _event_compensation(db, event),
+                "compensation": _event_compensation(audit),
             },
         )
         return
@@ -149,25 +185,9 @@ def reconcile_iam_writeback(db: Session) -> ReconciliationResult:
     return ReconciliationResult(checked=len(attempts), drift=drift)
 
 
-def _event_compensation(db: Session, event: OutboxModel) -> dict[str, Any] | None:
-    action_key = event.payload.get("action_key")
-    edits = event.payload.get("edits")
-    if not isinstance(action_key, str) or not isinstance(edits, list):
-        return None
-    audits = (
-        db.execute(
-            select(AuditLogModel)
-            .where(AuditLogModel.action_key == action_key, AuditLogModel.status == "applied")
-            .order_by(AuditLogModel.id.desc())
-        )
-        .scalars()
-        .all()
-    )
-    for audit in audits:
-        if audit.edits == edits:
-            compensation = audit.decision.get("compensation")
-            return compensation if isinstance(compensation, dict) else None
-    return None
+def _event_compensation(audit: AuditLogModel) -> dict[str, Any] | None:
+    compensation = audit.decision.get("compensation")
+    return compensation if isinstance(compensation, dict) else None
 
 
 def _record_attempt(
