@@ -48,6 +48,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "object_search_projection",
         "graph_link_projection",
         "approval_request",
+        "iam_access_grant",
+        "writeback_attempt",
     } <= tables
 
     obj_columns = {column["name"] for column in inspector.get_columns("obj")}

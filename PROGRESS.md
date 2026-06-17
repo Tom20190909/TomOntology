@@ -66,7 +66,7 @@
 |---|---|---|---|
 | P3.1 Action standard chain productionization | done | Action -> Function -> Edits -> Apply has validation, dry-run simulation, approval, idempotency, compensation as inverse Edits, immutable audit, and no direct writes | Done: applied Action audit records Function key/version and inverse-Edit compensation plans; dry-run remains side-effect free and records no compensation plan |
 | P3.2 Approval routing API | done | Sensitive targets enter an approval route; approval decision is auditable; approved action executes with idempotency and policy context | Done: pending approvals are persisted and linked to audit; direct approve shortcuts are denied; approve/reject routes update approval state and emit auditable decisions |
-| P3.3 IAM writeback adapter | todo | At least one source-system writeback adapter consumes confirmed Edits for `asset.revoke_access` in Approval-Gated mode and verifies source state | Start with a durable writeback target/outbox projection for revoked access Edits |
+| P3.3 IAM writeback adapter | doing | At least one source-system writeback adapter consumes confirmed Edits for `asset.revoke_access` in Approval-Gated mode and verifies source state | Start with a durable writeback target/outbox projection for revoked access Edits |
 | P3.4 Impact preview and execution status | todo | Users can see pre-execution diff and post-execution status/audit from backend APIs; frontend remains later unless requested | Start after P3.3 |
 | P3.5 Writeback reconciliation and failure compensation | todo | Failed writeback can be compensated with inverse Edits; reconciliation detects no drift after success | Start after P3.4 |
 

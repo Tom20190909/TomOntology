@@ -321,6 +321,35 @@ class ApprovalRequestModel(Base):
     decided_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class IamAccessGrantModel(Base):
+    __tablename__ = "iam_access_grant"
+
+    person_rid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    asset_rid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WritebackAttemptModel(Base):
+    __tablename__ = "writeback_attempt"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_writeback_attempt_idempotency_key"),
+        Index("ix_writeback_attempt_outbox_id", "outbox_id"),
+        Index("ix_writeback_attempt_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    adapter: Mapped[str] = mapped_column(String(64), nullable=False)
+    outbox_id: Mapped[int] = mapped_column(ForeignKey("outbox.id"), nullable=False)
+    action_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    target: Mapped[dict] = mapped_column(JSON, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(256), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    attempted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class OutboxModel(Base):
     __tablename__ = "outbox"
     __table_args__ = (Index("ix_outbox_published_id", "published", "id"),)
