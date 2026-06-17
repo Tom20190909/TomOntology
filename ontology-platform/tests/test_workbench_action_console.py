@@ -123,3 +123,73 @@ def test_action_console_copilot_drafts_action_without_applying_edits() -> None:
     assert body["agent"]["approval_id"] is not None
     assert body["agent"]["action"]["status"] == "simulated"
     assert "ri.asset.crm" in zhangwei["links"]["accessedAsset"]
+
+
+def test_action_console_rejects_visible_alert_without_action_permission() -> None:
+    subscription_key = f"alice.action-console.{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        db.add(
+            ObjectSetSubscriptionModel(
+                key=subscription_key,
+                display_name="Alice visible action console",
+                owner="alice",
+                base_type="Asset",
+                pipeline=[],
+                actor=USERS["alice"].model_dump(),
+            )
+        )
+        db.add(
+            AlertEventModel(
+                subscription_key=subscription_key,
+                object_rid="ri.asset.wiki",
+                object_type="Asset",
+                payload={"object_rid": "ri.asset.wiki", "object_type": "Asset"},
+            )
+        )
+        db.commit()
+        alert = db.execute(
+            select(AlertEventModel).where(AlertEventModel.subscription_key == subscription_key)
+        ).scalar_one()
+
+    response = client.post(
+        f"/workbench/action-console/alerts/{alert.id}/actions/asset.revoke_access/preview",
+        json={"input_overrides": {"person_rid": "ri.person.lina", "reason": "not allowed"}},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 403
+
+
+def test_action_console_rejects_action_target_type_mismatch() -> None:
+    subscription_key = f"bob.action-console-risk.{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        db.add(
+            ObjectSetSubscriptionModel(
+                key=subscription_key,
+                display_name="Bob risk action console",
+                owner="bob",
+                base_type="RiskFinding",
+                pipeline=[],
+                actor=USERS["bob"].model_dump(),
+            )
+        )
+        db.add(
+            AlertEventModel(
+                subscription_key=subscription_key,
+                object_rid="ri.riskfinding.rf1",
+                object_type="RiskFinding",
+                payload={"object_rid": "ri.riskfinding.rf1", "object_type": "RiskFinding"},
+            )
+        )
+        db.commit()
+        alert = db.execute(
+            select(AlertEventModel).where(AlertEventModel.subscription_key == subscription_key)
+        ).scalar_one()
+
+    response = client.post(
+        f"/workbench/action-console/alerts/{alert.id}/actions/asset.revoke_access/preview",
+        json={"input_overrides": {"person_rid": "ri.person.zhangwei", "reason": "wrong target"}},
+        headers=BOB,
+    )
+
+    assert response.status_code == 400
