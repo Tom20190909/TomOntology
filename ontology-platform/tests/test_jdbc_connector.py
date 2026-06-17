@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -27,8 +29,55 @@ VALID_JDBC_CONFIG = {
 }
 
 
-def test_jdbc_source_contract_allows_secret_refs_without_driver_runtime() -> None:
-    source_key = "hr.jdbc.employees"
+class _FakeJdbcResult:
+    def mappings(self):
+        return self
+
+    def all(self) -> list[dict[str, str]]:
+        return [
+            {"employee_id": "E-JDBC-1", "email": "jdbc.one@example.test"},
+            {"employee_id": "E-JDBC-2", "email": "jdbc.two@example.test"},
+        ]
+
+
+class _FakeJdbcConnection:
+    statement: str = ""
+    statements: list[str] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        return None
+
+    def execute(self, statement):
+        self.statement = str(statement)
+        self.statements.append(self.statement)
+        if self.statement == "SET TRANSACTION READ ONLY":
+            return _FakeJdbcResult()
+        return _FakeJdbcResult()
+
+
+class _FakeJdbcEngine:
+    connection = _FakeJdbcConnection()
+
+    def connect(self) -> _FakeJdbcConnection:
+        return self.connection
+
+
+def test_jdbc_source_pulls_rows_to_raw_landing_with_secret_ref(monkeypatch) -> None:
+    source_key = "hr.jdbc.runtime"
+    created_urls = []
+
+    def fake_create_engine(url):
+        created_urls.append(url)
+        return _FakeJdbcEngine()
+
+    monkeypatch.setattr("app.ingest.jdbc_connector.create_engine", fake_create_engine)
+    monkeypatch.setenv(
+        "JDBC_AUTH_SECRETS_JSON",
+        json.dumps({"vault://jdbc/hr-readonly": {"username": "hr_reader", "password": "secret-password"}}),
+    )
     created = client.post(
         "/sources",
         json={
@@ -45,9 +94,6 @@ def test_jdbc_source_contract_allows_secret_refs_without_driver_runtime() -> Non
         source = db.get(SourceRegistryModel, source_key)
         assert source is not None
         assert source.config == VALID_JDBC_CONFIG
-        outbox_count_before_pull = len(db.execute(select(OutboxModel.id)).all())
-        edit_count_before_pull = len(db.execute(select(EditLogModel.id)).all())
-        raw_row_count_before_pull = len(db.execute(select(RawRowModel.id)).all())
 
     contract = build_jdbc_pull_contract(source.config)
     assert contract.driver == "postgresql"
@@ -56,12 +102,28 @@ def test_jdbc_source_contract_allows_secret_refs_without_driver_runtime() -> Non
 
     response = client.post(f"/sources/{source_key}/pull", headers=BOB)
 
-    assert response.status_code == 501
+    assert response.status_code == 201
+    body = response.json()
+    assert body["source_key"] == source_key
+    assert body["row_count"] == 2
+    assert body["provenance"]["connector"] == "jdbc"
+    assert body["provenance"]["dsn_host"] == "warehouse.example.test"
+    assert body["provenance"]["row_identity"] == "employee_id"
+    assert "secret-password" not in str(body)
+    assert created_urls
+    assert "secret-password" not in str(created_urls[0])
+    assert "SET TRANSACTION READ ONLY" in _FakeJdbcEngine.connection.statements
+    assert VALID_JDBC_CONFIG["query"] in _FakeJdbcEngine.connection.statements
     with SessionLocal() as db:
-        assert db.execute(select(RawBatchModel).where(RawBatchModel.source_key == source_key)).first() is None
-        assert len(db.execute(select(RawRowModel.id)).all()) == raw_row_count_before_pull
-        assert len(db.execute(select(EditLogModel.id)).all()) == edit_count_before_pull
-        assert len(db.execute(select(OutboxModel.id)).all()) == outbox_count_before_pull
+        batch = db.execute(select(RawBatchModel).where(RawBatchModel.source_key == source_key)).scalars().one()
+        rows = (
+            db.execute(select(RawRowModel).where(RawRowModel.batch_key == batch.key).order_by(RawRowModel.ordinal))
+            .scalars()
+            .all()
+        )
+        assert [row.data["employee_id"] for row in rows] == ["E-JDBC-1", "E-JDBC-2"]
+        assert db.execute(select(EditLogModel).where(EditLogModel.action_key == "source.land_raw_batch")).first()
+        assert db.execute(select(OutboxModel).where(OutboxModel.topic == "ontology.edits.applied")).first()
 
 
 def test_jdbc_source_contract_rejects_missing_secret_ref() -> None:
@@ -93,6 +155,11 @@ def test_jdbc_source_contract_rejects_missing_secret_ref() -> None:
             "auth_ref": "vault://jdbc/hr-readonly",
             "row_identity": "employee_id",
         },
+        dict(VALID_JDBC_CONFIG, query="delete from hr_employees"),
+        dict(VALID_JDBC_CONFIG, query="select employee_id from hr_employees; drop table hr_employees"),
+        dict(VALID_JDBC_CONFIG, query="select employee_id into temp leaked from hr_employees"),
+        dict(VALID_JDBC_CONFIG, query="select nextval('employee_seq')"),
+        dict(VALID_JDBC_CONFIG, query="select pg_advisory_lock(1)"),
         dict(VALID_JDBC_CONFIG, driver_jar="file:///tmp/postgresql.jar"),
     ]
     for index, config in enumerate(invalid_configs):
@@ -110,3 +177,32 @@ def test_jdbc_source_contract_rejects_missing_secret_ref() -> None:
 
 def test_jdbc_pull_denies_non_admin_before_source_lookup() -> None:
     assert client.post("/sources/missing.jdbc.for.alice/pull", headers=ALICE).status_code == 403
+
+
+def test_jdbc_pull_without_secret_resolver_does_not_land_rows(monkeypatch) -> None:
+    monkeypatch.delenv("JDBC_AUTH_SECRETS_JSON", raising=False)
+    source_key = "hr.jdbc.noresolver"
+    created = client.post(
+        "/sources",
+        json={
+            "key": source_key,
+            "kind": "jdbc",
+            "display_name": "HR JDBC No Resolver",
+            "config": VALID_JDBC_CONFIG,
+        },
+        headers=BOB,
+    )
+    assert created.status_code == 201
+    with SessionLocal() as db:
+        outbox_count_before_pull = len(db.execute(select(OutboxModel.id)).all())
+        edit_count_before_pull = len(db.execute(select(EditLogModel.id)).all())
+        raw_row_count_before_pull = len(db.execute(select(RawRowModel.id)).all())
+
+    response = client.post(f"/sources/{source_key}/pull", headers=BOB)
+
+    assert response.status_code == 501
+    with SessionLocal() as db:
+        assert db.execute(select(RawBatchModel).where(RawBatchModel.source_key == source_key)).first() is None
+        assert len(db.execute(select(RawRowModel.id)).all()) == raw_row_count_before_pull
+        assert len(db.execute(select(EditLogModel.id)).all()) == edit_count_before_pull
+        assert len(db.execute(select(OutboxModel.id)).all()) == outbox_count_before_pull

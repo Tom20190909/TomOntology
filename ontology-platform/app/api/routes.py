@@ -192,10 +192,9 @@ def pull_source(source_key: str, db: DbSession, actor: CurrentActor, response: R
         elif source.kind == "rest":
             pulled = pull_rest_source(source.key, source.config)
         elif source.kind == "jdbc":
-            pull_jdbc_source(source.key, source.config)
-            raise HTTPException(501, "jdbc connector runtime is not installed")
+            pulled = pull_jdbc_source(source.key, source.config)
         else:
-            raise HTTPException(409, "only csv and rest sources can be pulled in this phase")
+            raise HTTPException(409, "only csv, rest, and jdbc sources can be pulled in this phase")
     except NotImplementedError as exc:
         raise HTTPException(501, str(exc)) from exc
     except PermissionError as exc:
