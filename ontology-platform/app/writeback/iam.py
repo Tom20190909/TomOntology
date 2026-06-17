@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.audit import write_audit
 from app.models import (
     ApprovalRequestModel,
     AuditLogModel,
@@ -181,6 +182,16 @@ def reconcile_iam_writeback(db: Session) -> ReconciliationResult:
             drift += 1
             continue
         attempt.result = {**attempt.result, "reconciled": True}
+    write_audit(
+        db,
+        actor="writeback:iam",
+        action_key="writeback.iam.reconcile",
+        purpose="source_reconciliation",
+        decision={"adapter": ADAPTER, "checked": len(attempts), "drift": drift},
+        edits=[],
+        simulation={},
+        status="applied" if drift == 0 else "denied",
+    )
     db.flush()
     return ReconciliationResult(checked=len(attempts), drift=drift)
 
@@ -208,4 +219,21 @@ def _record_attempt(
             status=status,
             result=result,
         )
+    )
+    write_audit(
+        db,
+        actor="writeback:iam",
+        action_key="writeback.iam.revoke_access",
+        purpose="source_writeback",
+        decision={
+            "adapter": ADAPTER,
+            "outbox_id": event.id,
+            "source_audit_id": event.payload.get("audit_id"),
+            "target": target,
+            "writeback_status": status,
+            "result": result,
+        },
+        edits=[],
+        simulation={},
+        status="applied" if status == "verified" else "denied",
     )

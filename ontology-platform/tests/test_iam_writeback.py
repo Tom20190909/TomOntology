@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 
 from app.db import SessionLocal
 from app.models import (
+    AuditLogModel,
     IamAccessGrantModel,
     LinkModel,
     OutboxModel,
@@ -40,6 +41,26 @@ def test_iam_writeback_revokes_approved_access_and_verifies_source_state() -> No
         )
         reconciled = reconcile_iam_writeback(db)
         db.refresh(attempt)
+        attempt_audit = (
+            db.execute(
+                select(AuditLogModel)
+                .where(AuditLogModel.action_key == "writeback.iam.revoke_access")
+                .order_by(AuditLogModel.id.desc())
+                .limit(1)
+            )
+            .scalars()
+            .one_or_none()
+        )
+        reconcile_audit = (
+            db.execute(
+                select(AuditLogModel)
+                .where(AuditLogModel.action_key == "writeback.iam.reconcile")
+                .order_by(AuditLogModel.id.desc())
+                .limit(1)
+            )
+            .scalars()
+            .one_or_none()
+        )
         second = run_iam_writeback_once(db)
         db.commit()
 
@@ -51,8 +72,16 @@ def test_iam_writeback_revokes_approved_access_and_verifies_source_state() -> No
     assert attempt.action_key == "asset.revoke_access"
     assert attempt.status == "verified"
     assert attempt.target == {"person_rid": "ri.person.lina", "asset_rid": "ri.asset.crm"}
+    assert attempt_audit is not None
+    assert attempt_audit.status == "applied"
+    assert attempt_audit.decision["writeback_status"] == "verified"
+    assert attempt_audit.decision["target"] == attempt.target
     assert reconciled.drift == 0
     assert attempt.result["reconciled"] is True
+    assert reconcile_audit is not None
+    assert reconcile_audit.status == "applied"
+    assert reconcile_audit.decision["checked"] >= 1
+    assert reconcile_audit.decision["drift"] == 0
     assert second.processed == 0
 
 
@@ -96,10 +125,24 @@ def test_failed_iam_writeback_records_compensation_inputs() -> None:
         attempt = (
             db.execute(select(WritebackAttemptModel).order_by(WritebackAttemptModel.id.desc()).limit(1)).scalars().one()
         )
+        attempt_audit = (
+            db.execute(
+                select(AuditLogModel)
+                .where(AuditLogModel.action_key == "writeback.iam.revoke_access")
+                .order_by(AuditLogModel.id.desc())
+                .limit(1)
+            )
+            .scalars()
+            .one_or_none()
+        )
         db.commit()
 
     assert applied["status"] == "applied"
     assert attempt.status == "failed"
+    assert attempt_audit is not None
+    assert attempt_audit.status == "denied"
+    assert attempt_audit.decision["writeback_status"] == "failed"
+    assert attempt_audit.decision["target"] == attempt.target
     assert attempt.result["error"] == "iam access grant not found"
     assert attempt.result["compensation"]["available"] is True
     assert attempt.result["compensation"]["edits"] == [
