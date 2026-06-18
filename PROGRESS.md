@@ -164,6 +164,7 @@
 - Rollback populated-value checks cover all tenants because `property_type` is still global metamodel state in this phase.
 - Duplicate branch schema proposals are rejected before merge and backed by a database uniqueness constraint.
 - Branch creation records base object-type schema versions; merge blocks stale branches when main schema drift is detected.
+- Rollback audit now records property metadata, global populated-count proof, and schema version before/after evidence.
 
 ## Working Rules
 

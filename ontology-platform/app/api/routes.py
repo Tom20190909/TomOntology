@@ -661,15 +661,35 @@ def rollback_ontology_branch(
     )
     if not changes:
         raise HTTPException(409, "ontology branch has no merged changes to roll back")
+    rollback_checks: list[dict[str, Any]] = []
     for change in changes:
         if change.change_type != "add_property" or change.phase != "expand" or change.property_key is None:
             raise HTTPException(409, "only expand add_property branches can be rolled back automatically")
         populated_count = _property_populated_count_global(db, change.target_type, change.property_key)
         if populated_count > 0:
             raise HTTPException(409, "schema change has populated values and cannot be rolled back automatically")
+        property_row = db.execute(
+            select(PropertyTypeModel).where(
+                PropertyTypeModel.object_type_key == change.target_type,
+                PropertyTypeModel.key == change.property_key,
+            )
+        ).scalar_one_or_none()
+        object_type = db.get(ObjectTypeModel, change.target_type)
+        if property_row is None or object_type is None:
+            raise HTTPException(409, "schema change property no longer matches main ontology")
+        rollback_checks.append(
+            {
+                "change_id": change.id,
+                "object_type": change.target_type,
+                "property_key": change.property_key,
+                "property": _property_type_out(property_row),
+                "populated_count": populated_count,
+                "schema_ver_before": object_type.schema_ver,
+            }
+        )
 
     rolled_back_changes: list[OntologySchemaChangeModel] = []
-    for change in changes:
+    for change, rollback_check in zip(changes, rollback_checks, strict=True):
         property_row = db.execute(
             select(PropertyTypeModel).where(
                 PropertyTypeModel.object_type_key == change.target_type,
@@ -681,6 +701,7 @@ def rollback_ontology_branch(
             object_type = db.get(ObjectTypeModel, change.target_type)
             if object_type is not None:
                 object_type.schema_ver += 1
+                rollback_check["schema_ver_after"] = object_type.schema_ver
         rolled_back_changes.append(change)
 
     branch.status = "rolled_back"
@@ -697,8 +718,19 @@ def rollback_ontology_branch(
             "branch": branch.branch,
             "rolled_back_changes": len(rolled_back_changes),
         },
-        edits=[_schema_change_audit_edit(change, "remove_property") for change in rolled_back_changes],
-        simulation={"rollback_of_change_ids": [change.id for change in rolled_back_changes]},
+        edits=[
+            {
+                **_schema_change_audit_edit(change, "remove_property"),
+                "property": rollback_check["property"],
+                "schema_ver_before": rollback_check["schema_ver_before"],
+                "schema_ver_after": rollback_check["schema_ver_after"],
+            }
+            for change, rollback_check in zip(rolled_back_changes, rollback_checks, strict=True)
+        ],
+        simulation={
+            "rollback_of_change_ids": [change.id for change in rolled_back_changes],
+            "rollback_checks": rollback_checks,
+        },
         status="rolled_back",
     )
     db.commit()

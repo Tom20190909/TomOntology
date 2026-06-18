@@ -211,6 +211,12 @@ def test_rollback_merged_expand_branch_removes_unpopulated_property_and_audits()
     assert audit.action_key == "ontology.branch.rollback"
     assert audit.status == "rolled_back"
     assert audit.decision["branch"] == branch_key
+    rollback_check = audit.simulation["rollback_checks"][0]
+    assert rollback_check["property"]["key"] == property_key
+    assert rollback_check["property"]["write_mode"] == "pipeline-backed"
+    assert rollback_check["populated_count"] == 0
+    assert rollback_check["schema_ver_after"] == rollback_check["schema_ver_before"] + 1
+    assert audit.edits[0]["property"]["classification"] == "internal"
     assert property_row is None
 
 
