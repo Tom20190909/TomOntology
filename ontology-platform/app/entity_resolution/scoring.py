@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.models import LinkModel, ObjectModel
@@ -12,7 +12,7 @@ DEPARTMENT_EXACT_WEIGHT = 0.15
 STATUS_EXACT_WEIGHT = 0.05
 SHARED_LINK_WEIGHT = 0.10
 SUPERSESSION_POINTER_WEIGHT = 0.20
-INACTIVE_STATUSES = {"inactive", "terminated", "disabled", "deleted"}
+TERMINAL_CONFLICT_STATUSES = {"terminated", "disabled", "deleted"}
 
 
 def build_identity_candidate(
@@ -55,16 +55,19 @@ def _probabilistic_identity_features(
     left_properties: dict[str, Any],
     right_properties: dict[str, Any],
 ) -> tuple[dict[str, float], dict[str, Any]]:
-    features = {"email_exact": EMAIL_EXACT_WEIGHT}
+    features = {}
+    email_match = _same_string_value(left_properties, right_properties, "email")
     department_match = _same_string_value(left_properties, right_properties, "department")
     status_match = _same_string_value(left_properties, right_properties, "status")
+    if email_match:
+        features["email_exact"] = EMAIL_EXACT_WEIGHT
     if department_match:
         features["department_exact"] = DEPARTMENT_EXACT_WEIGHT
     if status_match:
         features["status_exact"] = STATUS_EXACT_WEIGHT
     return features, {
         "probabilistic": {
-            "email": {"strategy": "same_normalized_email", "weight": EMAIL_EXACT_WEIGHT},
+            "email": {"matched": email_match, "strategy": "same_normalized_email", "weight": EMAIL_EXACT_WEIGHT},
             "department": {"matched": department_match, "weight": DEPARTMENT_EXACT_WEIGHT},
             "status": {"matched": status_match, "weight": STATUS_EXACT_WEIGHT},
         },
@@ -77,17 +80,30 @@ def _shared_outgoing_links(db: Session, left_rid: str, right_rid: str) -> list[d
     right = db.get(ObjectModel, right_rid)
     if left is None or right is None or left.tenant_key != right.tenant_key:
         return []
-    left_links = {
-        (link.link_type, link.to_rid)
-        for link in db.execute(select(LinkModel).where(LinkModel.from_rid == left_rid)).scalars()
-    }
-    right_links = {
-        (link.link_type, link.to_rid)
-        for link in db.execute(select(LinkModel).where(LinkModel.from_rid == right_rid)).scalars()
-    }
-    return [
-        {"link_type": link_type, "to_rid": to_rid} for link_type, to_rid in sorted(left_links.intersection(right_links))
-    ]
+    left_links = (
+        select(LinkModel.link_type.label("link_type"), LinkModel.to_rid.label("to_rid"))
+        .where(LinkModel.from_rid == left_rid)
+        .subquery()
+    )
+    right_links = (
+        select(LinkModel.link_type.label("link_type"), LinkModel.to_rid.label("to_rid"))
+        .where(LinkModel.from_rid == right_rid)
+        .subquery()
+    )
+    rows = db.execute(
+        select(left_links.c.link_type, left_links.c.to_rid)
+        .join(
+            right_links,
+            and_(
+                right_links.c.link_type == left_links.c.link_type,
+                right_links.c.to_rid == left_links.c.to_rid,
+            ),
+        )
+        .join(ObjectModel, ObjectModel.rid == left_links.c.to_rid)
+        .where(ObjectModel.tenant_key == left.tenant_key, ObjectModel.deleted.is_(False))
+        .order_by(left_links.c.link_type, left_links.c.to_rid)
+    ).all()
+    return [{"link_type": str(link_type), "to_rid": str(to_rid)} for link_type, to_rid in rows]
 
 
 def _same_string_value(left_properties: dict[str, Any], right_properties: dict[str, Any], key: str) -> bool:
@@ -103,10 +119,10 @@ def _relation(
     right_properties: dict[str, Any],
     confidence: float,
 ) -> str:
-    if _has_supersession_pointer(left_rid, right_rid, left_properties, right_properties):
-        return "supersedes"
     if _has_status_conflict(left_properties, right_properties):
         return "conflicts_with"
+    if _has_supersession_pointer(left_rid, right_rid, left_properties, right_properties):
+        return "supersedes"
     if confidence >= 0.92:
         return "same_as"
     return "possibly_same_as"
@@ -126,8 +142,8 @@ def _has_status_conflict(left_properties: dict[str, Any], right_properties: dict
     right_status = _normalized_string(right_properties.get("status"))
     if left_status is None or right_status is None or left_status == right_status:
         return False
-    return (left_status == "active" and right_status in INACTIVE_STATUSES) or (
-        right_status == "active" and left_status in INACTIVE_STATUSES
+    return (left_status == "active" and right_status in TERMINAL_CONFLICT_STATUSES) or (
+        right_status == "active" and left_status in TERMINAL_CONFLICT_STATUSES
     )
 
 

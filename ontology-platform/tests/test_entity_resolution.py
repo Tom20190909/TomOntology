@@ -8,7 +8,15 @@ from sqlalchemy import select
 from app.db import SessionLocal, init_db
 from app.entity_resolution.scoring import build_identity_candidate
 from app.main import app
-from app.models import AuditLogModel, EditLogModel, EntityResolutionCandidateModel, LinkModel, ObjectModel, OutboxModel
+from app.models import (
+    AuditLogModel,
+    EditLogModel,
+    EntityResolutionCandidateModel,
+    LinkModel,
+    ObjectModel,
+    OutboxModel,
+    TenantModel,
+)
 from app.seed.access_risk import seed
 
 init_db()
@@ -314,6 +322,63 @@ def test_graph_context_evidence_boosts_identity_candidate_score() -> None:
     ]
 
 
+def test_graph_context_ignores_cross_tenant_and_deleted_shared_targets() -> None:
+    left_rid = f"ri.person.graph_leak_left.{uuid.uuid4().hex[:8]}"
+    right_rid = f"ri.person.graph_leak_right.{uuid.uuid4().hex[:8]}"
+    foreign_tenant = f"er-foreign-{uuid.uuid4().hex[:8]}"
+    foreign_target = f"ri.asset.foreign.{uuid.uuid4().hex[:8]}"
+    deleted_target = f"ri.asset.deleted.{uuid.uuid4().hex[:8]}"
+    properties = {"email": "graph.leak@example.test", "department": "sales", "status": "active"}
+    with SessionLocal() as db:
+        db.add(TenantModel(key=foreign_tenant, display_name=foreign_tenant))
+        db.add_all(
+            [
+                ObjectModel(
+                    rid=left_rid,
+                    type="Person",
+                    primary_key={"employee_id": left_rid},
+                    properties=properties,
+                    security={"classification": "internal"},
+                ),
+                ObjectModel(
+                    rid=right_rid,
+                    type="Person",
+                    primary_key={"employee_id": right_rid},
+                    properties=properties,
+                    security={"classification": "internal"},
+                ),
+                ObjectModel(
+                    rid=foreign_target,
+                    tenant_key=foreign_tenant,
+                    type="Asset",
+                    primary_key={"asset_id": foreign_target},
+                    properties={"name": "foreign"},
+                    security={"classification": "internal"},
+                ),
+                ObjectModel(
+                    rid=deleted_target,
+                    type="Asset",
+                    primary_key={"asset_id": deleted_target},
+                    properties={"name": "deleted"},
+                    security={"classification": "internal"},
+                    deleted=True,
+                ),
+                LinkModel(from_rid=left_rid, link_type="accessedAsset", to_rid=foreign_target),
+                LinkModel(from_rid=right_rid, link_type="accessedAsset", to_rid=foreign_target),
+                LinkModel(from_rid=left_rid, link_type="accessedAsset", to_rid=deleted_target),
+                LinkModel(from_rid=right_rid, link_type="accessedAsset", to_rid=deleted_target),
+            ]
+        )
+        db.commit()
+
+        candidate = build_identity_candidate(db, "Person", left_rid, right_rid, properties, properties)
+
+    assert round(candidate["confidence"], 2) == 0.85
+    assert candidate["relation"] == "possibly_same_as"
+    assert "shared_link_count" not in candidate["features"]
+    assert candidate["evidence"]["graph_context"]["shared_links"] == []
+
+
 def test_entity_resolution_scorer_outputs_conflict_and_supersedes_relations() -> None:
     with SessionLocal() as db:
         conflict = build_identity_candidate(
@@ -337,11 +402,26 @@ def test_entity_resolution_scorer_outputs_conflict_and_supersedes_relations() ->
                 "mergedInto": "ri.person.zhangwei",
             },
         )
+        supersedes_with_terminal_conflict = build_identity_candidate(
+            db,
+            "Person",
+            "ri.person.zhangwei",
+            "ri.person.lina",
+            {"email": "merge-conflict@example.test", "department": "sales", "status": "active"},
+            {
+                "email": "merge-conflict@example.test",
+                "department": "sales",
+                "status": "terminated",
+                "mergedInto": "ri.person.zhangwei",
+            },
+        )
 
     assert conflict["relation"] == "conflicts_with"
     assert conflict["score_band"] == "reject"
     assert supersedes["relation"] == "supersedes"
     assert supersedes["score_band"] == "auto"
+    assert supersedes_with_terminal_conflict["relation"] == "conflicts_with"
+    assert supersedes_with_terminal_conflict["score_band"] == "reject"
 
 
 def test_merge_identity_action_supersedes_candidate_object_with_auditable_edits() -> None:

@@ -185,6 +185,7 @@
 - `/entity-resolution/candidates` exposes calibrated candidates only when both sides are visible to the actor, with graph evidence targets redacted by policy.
 - Entity resolution now has an offline precision/recall eval gate covered by `make check`.
 - ER scoring now emits `same_as`, `possibly_same_as`, `conflicts_with`, and `supersedes` relation states from confidence, status-conflict, and supersession evidence.
+- Independent review P2 fixes: graph-context scoring ignores cross-tenant/deleted targets, terminal status conflicts override supersession, and the eval gate now exercises the real scorer.
 
 ## Working Rules
 
