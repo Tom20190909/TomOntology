@@ -6,8 +6,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.db import SessionLocal, init_db
+from app.entity_resolution.scoring import build_identity_candidate
 from app.main import app
-from app.models import AuditLogModel, EditLogModel, EntityResolutionCandidateModel, ObjectModel, OutboxModel
+from app.models import AuditLogModel, EditLogModel, EntityResolutionCandidateModel, LinkModel, ObjectModel, OutboxModel
 from app.seed.access_risk import seed
 
 init_db()
@@ -263,6 +264,43 @@ def test_same_batch_weak_email_matches_create_review_candidate_between_new_objec
         )
     assert len(created_objects) == 2
     assert len(candidates) == 1
+
+
+def test_graph_context_evidence_boosts_identity_candidate_score() -> None:
+    left_rid = f"ri.person.graph_left.{uuid.uuid4().hex[:8]}"
+    right_rid = f"ri.person.graph_right.{uuid.uuid4().hex[:8]}"
+    properties = {"email": "graph.match@example.test", "department": "sales", "status": "active"}
+    with SessionLocal() as db:
+        db.add(
+            ObjectModel(
+                rid=left_rid,
+                type="Person",
+                primary_key={"employee_id": left_rid},
+                properties=properties,
+                security={"classification": "internal"},
+            )
+        )
+        db.add(
+            ObjectModel(
+                rid=right_rid,
+                type="Person",
+                primary_key={"employee_id": right_rid},
+                properties=properties,
+                security={"classification": "internal"},
+            )
+        )
+        db.add(LinkModel(from_rid=left_rid, link_type="accessedAsset", to_rid="ri.asset.wiki"))
+        db.add(LinkModel(from_rid=right_rid, link_type="accessedAsset", to_rid="ri.asset.wiki"))
+        db.commit()
+
+        candidate = build_identity_candidate(db, "Person", left_rid, right_rid, properties, properties)
+
+    assert round(candidate["confidence"], 2) == 0.95
+    assert candidate["features"]["shared_link_count"] == 0.1
+    assert candidate["score_band"] == "auto"
+    assert candidate["evidence"]["graph_context"]["shared_links"] == [
+        {"link_type": "accessedAsset", "to_rid": "ri.asset.wiki"}
+    ]
 
 
 def test_merge_identity_action_supersedes_candidate_object_with_auditable_edits() -> None:

@@ -181,6 +181,7 @@
 - Planned order: candidate schema/evidence metadata -> probabilistic scoring -> graph-context evidence -> eval gate and calibrated thresholds.
 - ER candidates now carry P6.3 metadata: relation, score band, probabilistic features, and graph evidence, with Alembic migration coverage.
 - Weak email ER candidates now use deterministic probabilistic feature scoring instead of a fixed confidence constant.
+- ER scoring now includes graph-context evidence from shared outgoing links and boosts calibrated confidence without crossing tenant boundaries.
 
 ## Working Rules
 
