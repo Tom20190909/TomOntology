@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.db import SessionLocal, init_db
-from app.models import GraphLinkProjectionModel, ObjectModel, OutboxModel
+from app.models import GraphLinkProjectionModel, ObjectModel, OutboxModel, ProjectionCheckpointModel
 from app.seed.access_risk import seed
 from tests.test_smoke import BOB, client
 
@@ -32,6 +32,11 @@ def _ensure_projected_edge(from_rid: str, link_type: str, to_rid: str, email: st
         outbox = OutboxModel(topic="test.graph.traversal", payload={"test": "projected-edge"})
         db.add(outbox)
         db.flush()
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        if checkpoint is None:
+            checkpoint = ProjectionCheckpointModel(name="graph_links")
+            db.add(checkpoint)
+        checkpoint.lag_seconds = 0.0
         existing = (
             db.execute(
                 select(GraphLinkProjectionModel).where(
@@ -91,3 +96,42 @@ def test_objectset_traversal_uses_graph_projection_with_plan_evidence(monkeypatc
     assert traversal["input_count"] == 1
     assert traversal["edge_count"] >= 1
     assert traversal["visible_count"] >= 1
+    assert traversal["blocked"] is False
+
+
+def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    person_rid = f"ri.person.graph_traversal_stale.{uuid.uuid4().hex[:8]}"
+    email = f"graph-traversal-stale-{uuid.uuid4().hex[:8]}@example.test"
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
+    with SessionLocal() as db:
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        if checkpoint is None:
+            checkpoint = ProjectionCheckpointModel(name="graph_links")
+            db.add(checkpoint)
+        checkpoint.lag_seconds = 9999.0
+        db.commit()
+
+    def fail_raw_link_traversal(*_args: object, **_kwargs: object) -> dict[str, list[str]]:
+        raise AssertionError("stale graph projection must not fall back to obj_link")
+
+    monkeypatch.setattr("app.core.objectset._links_of", fail_raw_link_traversal)
+
+    body = {
+        "base_type": "Person",
+        "pipeline": [
+            {"op": "filter", "args": {"property": "email", "operator": "eq", "value": email}},
+            {"op": "searchAround", "args": {"linkType": "accessedAsset"}},
+        ],
+    }
+    response = client.post("/objectsets/query", json=body, headers=BOB)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["objects"] == []
+    traversal = payload["plan"]["traversals"][0]
+    assert traversal["blocked"] is True
+    assert traversal["block_reason"] == "projection_lag_exceeded"
+    assert traversal["projection_lag_seconds"] == 9999.0
+    assert traversal["projection_lag_limit_seconds"] > 0

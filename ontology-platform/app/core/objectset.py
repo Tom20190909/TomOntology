@@ -20,6 +20,7 @@ from app.models import GraphLinkProjectionModel, LinkModel, ObjectModel, Project
 from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
 
 ObjectSetItem = dict[str, Any]
+GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS = 300.0
 
 
 def _property_classifications(db: Session, object_type: str) -> dict[str, str]:
@@ -345,6 +346,18 @@ def _apply_traverse(
     input_rids = [str(item["rid"]) for item in items]
     if not input_rids:
         return [], _traversal_plan("graph_link_projection", link_type, 0, 0, 0, _graph_projection_lag_seconds(db))
+    projection_lag_seconds = _graph_projection_lag_seconds(db)
+    if projection_lag_seconds > GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS:
+        return [], _traversal_plan(
+            "graph_link_projection",
+            link_type,
+            len(input_rids),
+            0,
+            0,
+            projection_lag_seconds,
+            blocked=True,
+            block_reason="projection_lag_exceeded",
+        )
     visibility_clause = _visibility_clause(db, actor)
     visible_types = policy.tenant_visible_object_types(db, actor)
     if visibility_clause is False or not visible_types:
@@ -354,7 +367,7 @@ def _apply_traverse(
             len(input_rids),
             0,
             0,
-            _graph_projection_lag_seconds(db),
+            projection_lag_seconds,
         )
     visibility_filter: Any = visibility_clause
     rows = (
@@ -400,7 +413,7 @@ def _apply_traverse(
         len(input_rids),
         len(rows),
         len(result),
-        _graph_projection_lag_seconds(db),
+        projection_lag_seconds,
     )
 
 
@@ -418,15 +431,22 @@ def _traversal_plan(
     edge_count: int,
     visible_count: int,
     projection_lag_seconds: float,
+    blocked: bool = False,
+    block_reason: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    plan: dict[str, Any] = {
         "source": source,
         "link_type": link_type,
         "input_count": input_count,
         "edge_count": edge_count,
         "visible_count": visible_count,
         "projection_lag_seconds": projection_lag_seconds,
+        "projection_lag_limit_seconds": GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS,
+        "blocked": blocked,
     }
+    if block_reason is not None:
+        plan["block_reason"] = block_reason
+    return plan
 
 
 def _visible_stored_properties(
