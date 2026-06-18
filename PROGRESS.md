@@ -284,8 +284,8 @@
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
-| H1 Secret resolver production boundary | doing | Production code cannot resolve source-system credentials from inline env JSON; JDBC pulls use an explicit secret resolver boundary and fail closed without a configured provider | Start with tests around JDBC secret resolution in production vs local |
-| H2 Live PostgreSQL/RLS verification harness | todo | A documented optional command verifies Alembic upgrade, seed, tenant context, and RLS behavior against a real PostgreSQL 16 service without replacing `make check` | Do after H1; avoid mandatory Docker dependency in `make check` |
+| H1 Secret resolver production boundary | done | Production code cannot resolve source-system credentials from inline env JSON; JDBC pulls use an explicit secret resolver boundary and fail closed without a configured provider | Done: local/test env fixture resolver preserved; production fails closed without a provider |
+| H2 Live PostgreSQL/RLS verification harness | todo | A documented optional command verifies Alembic upgrade, seed, tenant context, and RLS behavior against a real PostgreSQL 16 service without replacing `make check` | Start with an opt-in command and deterministic unit coverage; avoid mandatory Docker dependency in `make check` |
 | H3 Eval evidence attestation | todo | Autonomy gates bind to durable offline eval report evidence instead of free-form evidence blobs; stale or mismatched reports fail closed | Requires preserving current T2/T3 behavior |
 | H4 Production actor/auth boundary | todo | `APP_ENV=production` cannot rely on the in-memory demo actor directory as an authority; unauthenticated or unmapped actors fail closed | Keep local/test ergonomics intact |
 | H5 Deployment readiness docs and CI matrix | todo | README/CI document SQLite fast path, PostgreSQL validation path, required env vars, and migration dry-run/up/down expectations | Do after H2 defines commands |
@@ -295,6 +295,7 @@
 - Backlog created from Phase 6 residual production risks: real secret manager boundary, live PostgreSQL/RLS verification, eval evidence attestation, production auth boundary, and deployment readiness documentation.
 - H1 RED test planned: `APP_ENV=production` must reject env JSON JDBC secrets before opening a JDBC connection, while preserving the local/test env fixture path.
 - H1 secret resolver boundary implemented: JDBC uses an explicit local/test `EnvJsonSecretResolver`, while `APP_ENV=production` fails closed before opening a JDBC connection if no production provider is configured.
+- H1 completion: `make check` passed with 214 tests after the production JDBC secret boundary change.
 
 ## Working Rules
 
