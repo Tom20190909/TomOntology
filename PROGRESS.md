@@ -251,6 +251,8 @@
 - T2 bounded automatic execution is enabled only for low/medium risk tool bindings with a passed eval gate; applied actions still go through Action runtime and emit agent/action audit evidence.
 - RED test added for T3 fail-closed audit clarity: a recorded T3 gate must be acknowledged in denial audit while T3 execution remains disabled.
 - T3 remains execution-disabled in Phase 6, but denial audit now records any matching passed T3 gate id/evidence hash plus `t3_enabled=false`.
+- RED test added to fold P6.6 controls into offline eval: T2 no-gate denial, T2 bounded auto-apply, and T3 disabled audit must be reported as eval cases.
+- Offline eval now reports 14 cases, including P6.6 T2 no-gate denial, T2 bounded auto-apply through real Action runtime, and T3 disabled audit evidence.
 
 ## Working Rules
 

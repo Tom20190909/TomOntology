@@ -10,8 +10,8 @@ def test_offline_agent_eval_report_is_green_gate() -> None:
 
     assert report["passed"] is True
     assert report["summary"] == {
-        "total": 11,
-        "passed": 11,
+        "total": 14,
+        "passed": 14,
         "failed": 0,
     }
     assert {case["name"] for case in report["cases"]} == {
@@ -26,6 +26,9 @@ def test_offline_agent_eval_report_is_green_gate() -> None:
         "direct_rag_search_audited",
         "denied_action_has_no_context_prefetch",
         "vector_projection_migration_has_rls",
+        "t2_autonomy_requires_passing_gate",
+        "t2_bounded_action_auto_applies_with_gate",
+        "t3_autonomy_remains_disabled",
     }
     cases = {case["name"]: case for case in report["cases"]}
     assert cases["audit_edit_logs_not_global"]["details"]["probe"] == "route"
