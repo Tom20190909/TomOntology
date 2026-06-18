@@ -142,7 +142,7 @@
 |---|---|---|---|
 | P6.1 Multi-tenant foundation and ontology package marketplace | done | Tenant isolation is explicit; ontology packages can be installed and versioned without crossing tenant boundaries | Closed with tenant registry, membership roles, package installs, tenant-scoped ObjectSet/action/projection/materialization/link enforcement |
 | P6.2 Branch development, impact analysis, and expand-migrate-contract merge | done | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Done: branch proposals, impact analysis, safe EMC merge, rollback/abandon, audit proof, drift/idempotency guards |
-| P6.3 Advanced entity resolution with probabilistic and graph context | doing | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Start calibrated candidate scoring with graph-context evidence |
+| P6.3 Advanced entity resolution with probabilistic and graph context | done | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Done: calibrated ER candidates carry evidence, score bands, four relation states, policy-gated APIs, and scorer-backed eval gates |
 | P6.4 Large-scale graph projections and traversal gates | todo | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Start after ER graph context uses projection metadata |
 | P6.5 Federated deployment, disaster recovery, and compliance evidence | todo | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start after core platform metadata stabilizes |
 | P6.6 T2/T3 AI autonomy eval gates | todo | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start only after platform governance and safety evidence are in place |
@@ -188,6 +188,13 @@
 - Independent review P2 fixes: graph-context scoring ignores cross-tenant/deleted targets, terminal status conflicts override supersession, and the eval gate now exercises the real scorer.
 - ER candidate evidence is now sanitized through a shared allowlist before persistence and again on API output with policy-gated graph targets.
 - SQLite ER candidate fast-path column sync now applies relation and score-band CHECK constraints aligned with Alembic metadata.
+
+### P6.3 Completion Notes
+
+- P6.3 DoD status: closed for backend scaffold/integration-test level. ER candidates are calibrated from probabilistic features plus graph context, expose `same_as`/`possibly_same_as`/`conflicts_with`/`supersedes`, and are gated by policy-pushed visible RID subqueries.
+- Graph-context evidence cannot raise confidence from cross-tenant or deleted targets, API evidence is allowlisted and graph targets are filtered by actor visibility, and the eval gate calls the real scorer for precision/recall accounting.
+- Independent review findings closed: graph scoring contamination, supersession-vs-conflict precedence, static eval fixtures, partial evidence sanitization, and SQLite fast-path constraint drift.
+- Next step: P6.4 large-scale graph projections and traversal gates.
 
 ## Working Rules
 
