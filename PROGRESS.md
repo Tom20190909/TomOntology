@@ -141,7 +141,7 @@
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
 | P6.1 Multi-tenant foundation and ontology package marketplace | done | Tenant isolation is explicit; ontology packages can be installed and versioned without crossing tenant boundaries | Closed with tenant registry, membership roles, package installs, tenant-scoped ObjectSet/action/projection/materialization/link enforcement |
-| P6.2 Branch development, impact analysis, and expand-migrate-contract merge | doing | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Next: run independent review and close residual findings |
+| P6.2 Branch development, impact analysis, and expand-migrate-contract merge | done | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Done: branch proposals, impact analysis, safe EMC merge, rollback/abandon, audit proof, drift/idempotency guards |
 | P6.3 Advanced entity resolution with probabilistic and graph context | todo | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Start after branch/impact metadata can track ER rule versions |
 | P6.4 Large-scale graph projections and traversal gates | todo | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Start after ER graph context uses projection metadata |
 | P6.5 Federated deployment, disaster recovery, and compliance evidence | todo | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start after core platform metadata stabilizes |
@@ -168,6 +168,13 @@
 - Object type schema version bumps now use atomic database updates instead of Python read-modify-write.
 - Expand/migrate/contract branch changes can now merge when safe: optional add-property, non-lowering classification migrate, and globally unpopulated remove-property.
 - Branch rollback now reverses expand, migrate, and contract changes in reverse order with audit evidence.
+- Independent review findings closed: cross-tenant rollback drift, duplicate proposals, stale base schema drift, rollback audit proof, and atomic schema version updates.
+
+### P6.2 Completion Notes
+
+- P6.2 DoD status: closed for backend scaffold/integration-test level. Schema branch operations are tenant-admin gated, package-scoped, audited, and covered by `make check` plus Alembic dry-run.
+- Residual production concern: `property_type` remains a global package metamodel in this phase; tenant-local package forks should be handled as a later marketplace/versioning enhancement, not by silently tenant-scoping property metadata mid-phase.
+- Next step: P6.3 advanced entity resolution with probabilistic and graph-context evidence.
 
 ## Working Rules
 
