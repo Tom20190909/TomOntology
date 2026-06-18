@@ -158,6 +158,90 @@ def test_deployment_site_list_is_tenant_scoped_and_exposes_health_evidence() -> 
     assert matching[0]["health"]["rto_met"] is True
 
 
+def test_resilience_read_endpoints_require_admin_or_auditor() -> None:
+    primary_site = _register_site("p6-5-read-primary", "primary")
+    recovery_site = _register_site("p6-5-read-secondary", "secondary")
+    plan_key = _site_key("p6-5-read-plan")
+    assert (
+        client.post(
+            "/platform/tenants/default/dr-plans",
+            headers=BOB,
+            json={
+                "plan_key": plan_key,
+                "display_name": "Read Gate DR",
+                "primary_site_key": primary_site,
+                "recovery_site_key": recovery_site,
+                "rpo_seconds": 120,
+                "rto_seconds": 600,
+                "runbook": {"steps": ["restore"]},
+            },
+        ).status_code
+        == 201
+    )
+
+    sites = client.get("/platform/tenants/default/deployment-sites", headers=ALICE)
+    plans = client.get("/platform/tenants/default/dr-plans", headers=ALICE)
+
+    assert sites.status_code == 403
+    assert plans.status_code == 403
+
+
+def test_deployment_site_health_evidence_can_be_refreshed_append_only() -> None:
+    site_key = _register_site("p6-5-refresh", "secondary", rpo_seconds=60)
+    stale = client.post(
+        f"/platform/tenants/default/deployment-sites/{site_key}/health-evidence",
+        headers=BOB,
+        json={
+            "status": "degraded",
+            "replication_lag_seconds": 75,
+            "last_restore_duration_seconds": 480,
+            "evidence": {"probe_id": f"probe-stale-{site_key}"},
+        },
+    )
+    fresh = client.post(
+        f"/platform/tenants/default/deployment-sites/{site_key}/health-evidence",
+        headers=BOB,
+        json={
+            "status": "healthy",
+            "replication_lag_seconds": 15,
+            "last_restore_duration_seconds": 120,
+            "evidence": {"probe_id": f"probe-fresh-{site_key}"},
+        },
+    )
+    denied = client.post(
+        f"/platform/tenants/default/deployment-sites/{site_key}/health-evidence",
+        headers=ALICE,
+        json={
+            "status": "healthy",
+            "replication_lag_seconds": 1,
+            "last_restore_duration_seconds": 1,
+            "evidence": {"probe_id": "denied"},
+        },
+    )
+    listed = client.get("/platform/tenants/default/deployment-sites", headers=BOB)
+
+    assert stale.status_code == 201
+    assert stale.json()["health"]["rpo_met"] is False
+    assert fresh.status_code == 201
+    assert fresh.json()["health"]["rpo_met"] is True
+    assert fresh.json()["health"]["evidence"]["probe_id"] == f"probe-fresh-{site_key}"
+    assert denied.status_code == 403
+    matching = [site for site in listed.json()["sites"] if site["site_key"] == site_key]
+    assert len(matching) == 1
+    assert matching[0]["health"]["evidence"]["probe_id"] == f"probe-fresh-{site_key}"
+    assert matching[0]["health"]["status"] == "healthy"
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(DeploymentHealthEvidenceModel)
+            .filter(DeploymentHealthEvidenceModel.site_key == site_key)
+            .order_by(DeploymentHealthEvidenceModel.id)
+            .all()
+        )
+
+    assert len(rows) == 3
+
+
 def test_dr_plan_records_backup_restore_run_evidence_and_audit() -> None:
     primary_site = _register_site("p6-5-dr-primary", "primary")
     recovery_site = _register_site("p6-5-dr-secondary", "secondary")

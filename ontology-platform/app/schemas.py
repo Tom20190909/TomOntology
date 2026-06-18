@@ -170,6 +170,13 @@ class DeploymentSiteCreate(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class DeploymentHealthEvidenceCreate(BaseModel):
+    status: Literal["planned", "healthy", "degraded", "unreachable", "draining"]
+    replication_lag_seconds: float = Field(..., ge=0)
+    last_restore_duration_seconds: float | None = Field(default=None, ge=0)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
 class DeploymentRecoveryPlanCreate(BaseModel):
     plan_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
     display_name: str = Field(..., max_length=256)

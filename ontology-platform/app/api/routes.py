@@ -63,6 +63,7 @@ from app.schemas import (
     AgentToolListOut,
     AgentToolOut,
     ComplianceEvidenceBundleCreate,
+    DeploymentHealthEvidenceCreate,
     DeploymentRecoveryPlanCreate,
     DeploymentRecoveryRunCreate,
     DeploymentSiteCreate,
@@ -269,6 +270,11 @@ def _recovery_plan_out(
 def _require_compliance_auditor(actor: Actor) -> None:
     if not policy.can_read_audit_logs(actor):
         raise HTTPException(403, "compliance evidence requires audit role")
+
+
+def _require_resilience_reader(actor: Actor) -> None:
+    if not policy.can_read_audit_logs(actor):
+        raise HTTPException(403, "platform resilience evidence requires audit or admin role")
 
 
 def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any]:
@@ -518,9 +524,84 @@ def register_deployment_site(
     return _deployment_site_out(site, health)
 
 
+@router.post(
+    "/platform/tenants/{tenant_key}/deployment-sites/{site_key}/health-evidence",
+    status_code=status.HTTP_201_CREATED,
+)
+def record_deployment_site_health(
+    tenant_key: str,
+    site_key: str,
+    payload: DeploymentHealthEvidenceCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    _require_tenant_admin(tenant_key, actor)
+    site = _deployment_site_by_key_or_404(db, tenant_key, site_key)
+    rpo_met = payload.replication_lag_seconds <= site.rpo_seconds
+    rto_met = (
+        payload.last_restore_duration_seconds is not None and payload.last_restore_duration_seconds <= site.rto_seconds
+    )
+    health_summary = {
+        "status": payload.status,
+        "replication_lag_seconds": payload.replication_lag_seconds,
+        "last_restore_duration_seconds": payload.last_restore_duration_seconds,
+        "rpo_seconds": site.rpo_seconds,
+        "rto_seconds": site.rto_seconds,
+        "rpo_met": rpo_met,
+        "rto_met": rto_met,
+    }
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="platform.deployment_site.health_evidence",
+        purpose="platform_resilience",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "site_key": site.site_key,
+            "rpo_met": rpo_met,
+            "rto_met": rto_met,
+        },
+        edits=[
+            {
+                "op": "record_deployment_health_evidence",
+                "tenant_key": tenant_key,
+                "site_key": site.site_key,
+                "status": payload.status,
+            }
+        ],
+        simulation={"health": health_summary},
+        status="recorded",
+    )
+    site.status = payload.status
+    site.updated_at = dt.datetime.now(dt.UTC)
+    health = DeploymentHealthEvidenceModel(
+        tenant_key=tenant_key,
+        site_id=site.id,
+        site_key=site.site_key,
+        status=payload.status,
+        replication_lag_seconds=payload.replication_lag_seconds,
+        last_restore_duration_seconds=payload.last_restore_duration_seconds,
+        rpo_seconds=site.rpo_seconds,
+        rto_seconds=site.rto_seconds,
+        rpo_met=rpo_met,
+        rto_met=rto_met,
+        evidence=payload.evidence,
+        recorded_by=actor.id,
+        audit_id=audit.id,
+    )
+    db.add(health)
+    db.commit()
+    db.refresh(site)
+    db.refresh(health)
+    return _deployment_site_out(site, health)
+
+
 @router.get("/platform/tenants/{tenant_key}/deployment-sites")
 def list_deployment_sites(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
     _tenant_or_404(db, tenant_key, actor)
+    _require_resilience_reader(actor)
     sites = (
         db.execute(
             select(DeploymentSiteModel)
@@ -620,6 +701,7 @@ def _recovery_plan_or_404(db: Session, tenant_key: str, plan_key: str) -> Deploy
 @router.get("/platform/tenants/{tenant_key}/dr-plans")
 def list_recovery_plans(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
     _tenant_or_404(db, tenant_key, actor)
+    _require_resilience_reader(actor)
     plans = (
         db.execute(
             select(DeploymentRecoveryPlanModel)
