@@ -387,3 +387,65 @@ def test_compliance_bundle_fails_when_resilience_evidence_is_stale() -> None:
     assert controls["deployment_sites"]["stale_site_keys"]
     assert controls["disaster_recovery"]["passed"] is False
     assert controls["disaster_recovery"]["stale_run_plan_keys"] == [plan_key]
+
+
+def test_compliance_bundle_fails_when_site_status_is_not_healthy() -> None:
+    tenant_key = _site_key("p6-5-unhealthy")
+    _ensure_tenant(tenant_key)
+    admin = _tenant_headers("bob", tenant_key)
+    auditor = _tenant_headers("carol", tenant_key)
+    primary_site = _register_site("p6-5-unhealthy-primary", "primary", tenant_key=tenant_key, headers=admin)
+    recovery_site = _register_site("p6-5-unhealthy-secondary", "secondary", tenant_key=tenant_key, headers=admin)
+    with SessionLocal() as db:
+        health = (
+            db.query(DeploymentHealthEvidenceModel)
+            .filter(
+                DeploymentHealthEvidenceModel.tenant_key == tenant_key,
+                DeploymentHealthEvidenceModel.site_key == recovery_site,
+            )
+            .one()
+        )
+        health.status = "unreachable"
+        db.commit()
+    plan_key = _site_key("p6-5-unhealthy-plan")
+    assert (
+        client.post(
+            f"/platform/tenants/{tenant_key}/dr-plans",
+            headers=admin,
+            json={
+                "plan_key": plan_key,
+                "display_name": "Unhealthy Site DR",
+                "primary_site_key": primary_site,
+                "recovery_site_key": recovery_site,
+                "rpo_seconds": 300,
+                "rto_seconds": 900,
+                "runbook": {"steps": ["restore"]},
+            },
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/platform/tenants/{tenant_key}/dr-plans/{plan_key}/runs",
+            headers=admin,
+            json={
+                "status": "passed",
+                "backup_lag_seconds": 120,
+                "restore_duration_seconds": 600,
+                "evidence": {"drill": "unhealthy-site"},
+            },
+        ).status_code
+        == 201
+    )
+
+    bundle = client.post(
+        f"/platform/tenants/{tenant_key}/compliance/evidence-bundles",
+        headers=auditor,
+        json={"bundle_key": _site_key("soc2-unhealthy"), "scope": "platform_resilience"},
+    )
+
+    assert bundle.status_code == 201
+    controls = bundle.json()["controls"]
+    assert bundle.json()["status"] == "failed"
+    assert controls["deployment_sites"]["passed"] is False
+    assert controls["deployment_sites"]["unhealthy_site_keys"] == [recovery_site]

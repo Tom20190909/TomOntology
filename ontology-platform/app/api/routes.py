@@ -285,12 +285,15 @@ def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any
     site_failures: list[str] = []
     missing_health: list[str] = []
     stale_sites: list[str] = []
+    unhealthy_sites: list[str] = []
     for site in sites:
         health = _latest_deployment_health(db, site.id)
         if health is None:
             missing_health.append(site.site_key)
         elif _age_seconds(health.observed_at, now) > COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS:
             stale_sites.append(site.site_key)
+        elif health.status != "healthy":
+            unhealthy_sites.append(site.site_key)
         elif not health.rpo_met or not health.rto_met:
             site_failures.append(site.site_key)
 
@@ -318,20 +321,23 @@ def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any
         elif run.status != "passed" or not run.rpo_met or not run.rto_met:
             failing_runs.append(plan.plan_key)
 
+    deployment_sites_passed = bool(sites) and not any((missing_health, stale_sites, unhealthy_sites, site_failures))
+    disaster_recovery_passed = bool(plans) and not any((missing_runs, stale_runs, failing_runs))
     return {
         "audit_chain": {
             "passed": verify_audit_chain(db),
         },
         "deployment_sites": {
-            "passed": bool(sites) and not missing_health and not stale_sites and not site_failures,
+            "passed": deployment_sites_passed,
             "checked": len(sites),
             "max_age_seconds": COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS,
             "missing_health_site_keys": missing_health,
             "stale_site_keys": stale_sites,
+            "unhealthy_site_keys": unhealthy_sites,
             "failing_site_keys": site_failures,
         },
         "disaster_recovery": {
-            "passed": bool(plans) and not missing_runs and not stale_runs and not failing_runs,
+            "passed": disaster_recovery_passed,
             "checked": len(plans),
             "max_age_seconds": COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS,
             "missing_run_plan_keys": missing_runs,
