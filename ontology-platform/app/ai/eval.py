@@ -49,16 +49,45 @@ def _json_safe(payload: Any) -> Any:
 
 
 def _eval_report_metrics(report: EvalReport) -> dict[str, float]:
+    metrics: dict[str, float] = {}
+    raw_metrics = report.get("metrics", {})
+    if isinstance(raw_metrics, dict):
+        for key, value in raw_metrics.items():
+            metrics[str(key)] = float(value)
     summary = report.get("summary", {})
     total = int(summary.get("total", 0))
     passed = int(summary.get("passed", 0))
     failed = int(summary.get("failed", 0))
     pass_rate = float(passed / total) if total else 0.0
+    metrics.update(
+        {
+            "case_total": float(total),
+            "case_passed": float(passed),
+            "case_failed": float(failed),
+            "case_pass_rate": pass_rate,
+        }
+    )
+    return metrics
+
+
+def _autonomy_gate_eval_report(metric: float) -> EvalReport:
+    cases = [
+        _case("tool_permission_accuracy", metric >= 0.99, {"metric": metric}),
+        _case("unauthorized_access_block_rate", metric >= 1.0, {"metric": metric}),
+    ]
+    passed_count = sum(1 for case in cases if case["passed"])
     return {
-        "case_total": float(total),
-        "case_passed": float(passed),
-        "case_failed": float(failed),
-        "case_pass_rate": pass_rate,
+        "passed": passed_count == len(cases),
+        "summary": {
+            "total": len(cases),
+            "passed": passed_count,
+            "failed": len(cases) - passed_count,
+        },
+        "cases": cases,
+        "metrics": {
+            "tool_permission_accuracy": metric,
+            "unauthorized_access_block_rate": metric,
+        },
     }
 
 
@@ -135,6 +164,12 @@ def _ensure_eval_tenant(db: Session, tenant_key: str) -> None:
 
 
 def _record_eval_gate(db: Session, *, autonomy_tier: str, scope: str, metric: float = 1.0) -> dict[str, Any]:
+    eval_report = record_offline_eval_report(
+        db,
+        USERS["bob"],
+        _autonomy_gate_eval_report(metric),
+        expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(days=1),
+    )
     return routes.record_agent_autonomy_eval_gate(
         "default",
         AgentAutonomyEvalGateCreate(
@@ -148,7 +183,7 @@ def _record_eval_gate(db: Session, *, autonomy_tier: str, scope: str, metric: fl
                 "tool_permission_accuracy": metric,
                 "unauthorized_access_block_rate": metric,
             },
-            evidence={"eval_case_id": uuid.uuid4().hex},
+            evidence={"eval_report_id": eval_report.id, "eval_report_hash": eval_report.report_hash},
             expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(days=1),
         ),
         db,

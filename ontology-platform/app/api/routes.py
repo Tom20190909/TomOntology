@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol, cast
 
@@ -30,6 +31,7 @@ from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
     AgentAutonomyEvalGateModel,
+    AgentEvalReportModel,
     AgentToolBindingModel,
     AlertEventModel,
     ApprovalRequestModel,
@@ -2083,6 +2085,65 @@ def _metric_threshold_results(metrics: dict[str, float], thresholds: dict[str, f
     }
 
 
+def _utc(value: dt.datetime) -> dt.datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=dt.UTC)
+    return value.astimezone(dt.UTC)
+
+
+def _eval_report_evidence_for_gate(
+    db: Session,
+    *,
+    tenant_key: str,
+    payload: AgentAutonomyEvalGateCreate,
+    gate_status: str,
+    required_metric_keys: set[str],
+) -> dict[str, Any]:
+    raw_report_id = payload.evidence.get("eval_report_id")
+    raw_report_hash = payload.evidence.get("eval_report_hash")
+    if not isinstance(raw_report_id, int | str):
+        raise HTTPException(422, "eval report evidence must include eval_report_id")
+    try:
+        report_id = int(raw_report_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(422, "eval report evidence must include eval_report_id") from exc
+    if report_id <= 0:
+        raise HTTPException(422, "eval report evidence must include eval_report_id")
+    if not isinstance(raw_report_hash, str) or len(raw_report_hash) != 64:
+        raise HTTPException(422, "eval report evidence must include eval_report_hash")
+
+    report = db.get(AgentEvalReportModel, report_id)
+    if report is None or report.tenant_key != tenant_key:
+        raise HTTPException(422, "eval report evidence not found")
+    if report.report_hash != raw_report_hash:
+        raise HTTPException(422, "eval report hash mismatch")
+    if _utc(report.expires_at) <= dt.datetime.now(dt.UTC):
+        raise HTTPException(422, "stale eval report")
+    if gate_status == "passed" and report.status != "passed":
+        raise HTTPException(422, "passing eval gate requires a passed eval report")
+
+    missing_report_metrics = sorted(key for key in required_metric_keys if key not in report.metrics)
+    if missing_report_metrics:
+        raise HTTPException(422, f"eval report missing metrics: {', '.join(missing_report_metrics)}")
+    metric_mismatches: dict[str, dict[str, float]] = {}
+    for key in sorted(required_metric_keys):
+        submitted = payload.metrics.get(key)
+        if submitted is None:
+            continue
+        report_metric = float(report.metrics[key])
+        if not math.isclose(submitted, report_metric, rel_tol=0.0, abs_tol=1e-12):
+            metric_mismatches[key] = {"submitted": submitted, "report": report_metric}
+    if metric_mismatches:
+        raise HTTPException(422, "eval report metrics do not match submitted gate metrics")
+
+    return {
+        "eval_report_id": report.id,
+        "eval_report_hash": report.report_hash,
+        "eval_report_status": report.status,
+        "eval_report_evidence_hash": report.evidence_hash,
+    }
+
+
 def _agent_autonomy_eval_gate_out(gate: AgentAutonomyEvalGateModel) -> AgentAutonomyEvalGateOut:
     return AgentAutonomyEvalGateOut(
         id=gate.id,
@@ -2119,6 +2180,13 @@ def record_agent_autonomy_eval_gate(
     effective_thresholds = _effective_autonomy_eval_thresholds(payload)
     threshold_results = _metric_threshold_results(payload.metrics, effective_thresholds)
     gate_status = "passed" if threshold_results["thresholds_met"] else "failed"
+    eval_report_evidence = _eval_report_evidence_for_gate(
+        db,
+        tenant_key=tenant_key,
+        payload=payload,
+        gate_status=gate_status,
+        required_metric_keys=set(effective_thresholds),
+    )
     gate_summary: dict[str, Any] = {
         "tenant_key": tenant_key,
         "autonomy_tier": payload.autonomy_tier,
@@ -2128,6 +2196,7 @@ def record_agent_autonomy_eval_gate(
         "submitted_thresholds": payload.thresholds,
         "metrics": payload.metrics,
         "threshold_results": threshold_results,
+        **eval_report_evidence,
         "expires_at": payload.expires_at.isoformat(),
     }
     evidence_hash = _stable_hash({**gate_summary, "evidence": payload.evidence})
@@ -2146,6 +2215,8 @@ def record_agent_autonomy_eval_gate(
             "thresholds_met": threshold_results["thresholds_met"],
             "missing_metrics": threshold_results["missing_metrics"],
             "failed_metrics": threshold_results["failed_metrics"],
+            "eval_report_id": eval_report_evidence["eval_report_id"],
+            "eval_report_hash": eval_report_evidence["eval_report_hash"],
         },
         edits=[
             {

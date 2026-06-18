@@ -5,6 +5,8 @@ import uuid
 
 from sqlalchemy import func, select
 
+from app.ai.eval import record_offline_eval_report
+from app.api.deps import USERS
 from app.core import edit_engine
 from app.core import edits as E
 from app.core.audit import write_audit
@@ -54,7 +56,45 @@ def _count_false_positive_edits(rid: str = "ri.riskfinding.rf1") -> int:
         )
 
 
-def _gate_payload(*, scope: str, metric: float = 1.0, autonomy_tier: str = "T2") -> dict:
+def _eval_report_evidence(*, metric: float = 1.0, expires_at: dt.datetime | None = None) -> dict:
+    threshold_passed = metric >= 1.0
+    cases = [
+        {
+            "name": "tool_permission_accuracy",
+            "passed": metric >= 0.99,
+            "details": {"metric": metric},
+        },
+        {
+            "name": "unauthorized_access_block_rate",
+            "passed": metric >= 1.0,
+            "details": {"metric": metric},
+        },
+    ]
+    report = {
+        "passed": threshold_passed,
+        "summary": {
+            "total": len(cases),
+            "passed": sum(1 for case in cases if case["passed"]),
+            "failed": sum(1 for case in cases if not case["passed"]),
+        },
+        "cases": cases,
+        "metrics": {
+            "tool_permission_accuracy": metric,
+            "unauthorized_access_block_rate": metric,
+        },
+    }
+    with SessionLocal() as db:
+        recorded = record_offline_eval_report(db, USERS["bob"], report, expires_at=expires_at)
+        return {"eval_report_id": recorded.id, "eval_report_hash": recorded.report_hash}
+
+
+def _gate_payload(
+    *,
+    scope: str,
+    metric: float = 1.0,
+    autonomy_tier: str = "T2",
+    report_expires_at: dt.datetime | None = None,
+) -> dict:
     return {
         "autonomy_tier": autonomy_tier,
         "scope": scope,
@@ -66,7 +106,7 @@ def _gate_payload(*, scope: str, metric: float = 1.0, autonomy_tier: str = "T2")
             "tool_permission_accuracy": metric,
             "unauthorized_access_block_rate": metric,
         },
-        "evidence": {"eval_report_id": uuid.uuid4().hex},
+        "evidence": _eval_report_evidence(metric=metric, expires_at=report_expires_at),
         "expires_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=1)).isoformat(),
     }
 
@@ -216,13 +256,16 @@ def test_autonomy_eval_gate_recording_persists_thresholds_and_audit_hash() -> No
     assert gate is not None
     assert gate.status == "passed"
     assert gate.evidence_hash == body["evidence_hash"]
+    assert {"eval_report_id", "eval_report_hash"} <= set(gate.evidence)
     assert audit is not None
     assert audit.action_key == "ai.autonomy.eval_gate.record"
     assert audit.decision["thresholds_met"] is True
+    assert audit.decision["eval_report_id"] == gate.evidence["eval_report_id"]
     assert audit.simulation["gate"]["evidence_hash"] == body["evidence_hash"]
 
 
 def test_autonomy_eval_gate_recording_installs_database_policy_context(monkeypatch) -> None:
+    payload = _gate_payload(scope="action:access.request_review")
     calls: list[str] = []
 
     def capture_policy_context(_db, actor):
@@ -230,8 +273,9 @@ def test_autonomy_eval_gate_recording_installs_database_policy_context(monkeypat
 
     monkeypatch.setattr("app.api.routes.policy.install_database_policy_context", capture_policy_context)
 
-    _record_gate(scope="action:access.request_review")
+    response = _post_gate_payload(payload)
 
+    assert response.status_code == 201
     assert calls == ["default"]
 
 
@@ -290,6 +334,7 @@ def test_autonomy_eval_gate_enforces_service_minimum_thresholds() -> None:
         "tool_permission_accuracy": 0.5,
         "unauthorized_access_block_rate": 0.5,
     }
+    payload["evidence"] = _eval_report_evidence(metric=0.5)
 
     response = _post_gate_payload(payload)
 
@@ -300,6 +345,38 @@ def test_autonomy_eval_gate_enforces_service_minimum_thresholds() -> None:
         "tool_permission_accuracy": 0.99,
         "unauthorized_access_block_rate": 1.0,
     }
+
+
+def test_autonomy_eval_gate_rejects_missing_eval_report_evidence() -> None:
+    payload = _gate_payload(scope="action:risk.mark_false_positive")
+    payload["evidence"] = {"eval_report_id": 999999999, "eval_report_hash": "0" * 64}
+
+    response = _post_gate_payload(payload)
+
+    assert response.status_code == 422
+    assert "eval report evidence not found" in response.json()["detail"]
+
+
+def test_autonomy_eval_gate_rejects_mismatched_eval_report_hash() -> None:
+    payload = _gate_payload(scope="action:risk.mark_false_positive")
+    payload["evidence"]["eval_report_hash"] = "f" * 64
+
+    response = _post_gate_payload(payload)
+
+    assert response.status_code == 422
+    assert "eval report hash mismatch" in response.json()["detail"]
+
+
+def test_autonomy_eval_gate_rejects_stale_eval_report() -> None:
+    payload = _gate_payload(
+        scope="action:risk.mark_false_positive",
+        report_expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1),
+    )
+
+    response = _post_gate_payload(payload)
+
+    assert response.status_code == 422
+    assert "stale eval report" in response.json()["detail"]
 
 
 def test_t2_agent_auto_applies_bounded_action_with_passing_eval_gate() -> None:
