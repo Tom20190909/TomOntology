@@ -350,6 +350,7 @@ class ActionResult(BaseModel):
     reason: str | None = None
     audit_id: int | None = None
     approval_id: int | None = None
+    needs_approval: bool = False
 
 
 # ------------------------------------------------------------------ AI tools

@@ -10,6 +10,7 @@ from app.core import edits as E
 from app.core.audit import write_audit
 from app.db import SessionLocal
 from app.models import AgentAutonomyEvalGateModel, ApprovalRequestModel, AuditLogModel, EditLogModel
+from app.schemas import ActionResult
 from tests.test_smoke import ALICE, BOB, client
 
 CAROL = {"X-Actor-Id": "carol"}
@@ -432,6 +433,40 @@ def test_t2_agent_denies_high_risk_action_even_with_passing_eval_gate_before_con
     assert audit.decision["eval_gate_id"] == gate["id"]
     assert audit.decision["eval_gate_passed"] is True
     assert audit.decision["risk_tier"] == "high"
+
+
+def test_t2_agent_uses_structured_approval_signal_before_live_invoke(monkeypatch) -> None:
+    _record_gate(scope="action:risk.mark_false_positive")
+
+    def fake_action_invoke(_db, _action, _actor, req, **_kwargs):
+        if req.dry_run:
+            return ActionResult(
+                status="simulated",
+                edits=[],
+                simulation={},
+                reason="dry_run",
+                audit_id=12345,
+                needs_approval=True,
+            )
+        raise AssertionError("T2 must not live-invoke approval-gated action previews")
+
+    monkeypatch.setattr("app.ai.agent.action_runtime.invoke", fake_action_invoke)
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "mark visible finding false positive",
+            "autonomy_tier": "T2",
+            "action_key": "risk.mark_false_positive",
+            "action_input": {"finding_rid": "ri.riskfinding.rf1"},
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "denied"
+    assert body["action"]["needs_approval"] is True
 
 
 def test_t3_agent_action_fails_closed_until_stronger_eval_gate_exists(monkeypatch) -> None:

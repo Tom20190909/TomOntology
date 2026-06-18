@@ -273,6 +273,7 @@ def invoke(
                 simulation=sim,
                 audit_id=audit.id,
                 reason="dry_run" + (" (approval would be required)" if needs_approval else ""),
+                needs_approval=needs_approval,
             )
 
         if needs_approval and not req.approve:
@@ -310,6 +311,7 @@ def invoke(
                 audit_id=audit.id,
                 approval_id=approval.id,
                 reason="target classification requires approval; re-invoke with approve=true",
+                needs_approval=True,
             )
 
         approval_request: ApprovalRequestModel | None = None
@@ -338,6 +340,7 @@ def invoke(
                     status="denied",
                     reason="approval_id is required for approval-gated actions",
                     audit_id=audit.id,
+                    needs_approval=True,
                 )
             if (
                 approval_request.status != "pending"
@@ -366,6 +369,7 @@ def invoke(
                     reason="approval request does not match this action invocation",
                     audit_id=audit.id,
                     approval_id=approval_request.id,
+                    needs_approval=True,
                 )
 
         # 5. apply (idempotent) + audit
@@ -430,4 +434,5 @@ def invoke(
             simulation=sim,
             audit_id=audit.id,
             approval_id=approval_request.id if approval_request is not None else None,
+            needs_approval=needs_approval,
         )

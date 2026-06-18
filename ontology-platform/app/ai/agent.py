@@ -334,7 +334,7 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
                 "T2 action autonomy requires a passing autonomy eval gate",
                 decision_extra=_eval_gate_denial_extra(None, _autonomy_gate_scope(req)),
             )
-        if "approval would be required" in (preview.reason or ""):
+        if preview.needs_approval:
             audit_id = _audit_agent_step(
                 db,
                 actor,

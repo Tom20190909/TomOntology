@@ -259,6 +259,8 @@
 - Review High #2 fixed: autonomy gate recording now enforces service-owned minimum thresholds, rejects unknown self-attested thresholds, validates finite 0..1 scores, and persists effective thresholds.
 - Independent review Medium #3 RED test added: autonomy gate recording must require a dedicated action grant; auditor-only users cannot create passed gates.
 - Review Medium #3 fixed: autonomy gate recording now requires `ai.autonomy.eval_gate.record` action permission; auditor-only users remain read-only.
+- Independent review Medium #4 RED test added: T2 must rely on structured `needs_approval`, not preview reason text, before any live invoke.
+- Review Medium #4 fixed: ActionResult now carries structured `needs_approval`; T2 refuses approval-gated previews before any live invoke without parsing reason text.
 
 ## Working Rules
 
