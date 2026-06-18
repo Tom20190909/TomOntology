@@ -90,6 +90,33 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert {"backup_lag_seconds", "restore_duration_seconds", "rpo_met", "rto_met", "audit_id"} <= recovery_run_columns
     compliance_bundle_columns = {column["name"] for column in inspector.get_columns("compliance_evidence_bundle")}
     assert {"tenant_key", "bundle_key", "scope", "status", "controls", "audit_id"} <= compliance_bundle_columns
+    deployment_site_constraints = {
+        constraint["name"] for constraint in inspector.get_unique_constraints("deployment_site")
+    }
+    assert "uq_deployment_site_id_tenant" in deployment_site_constraints
+    recovery_plan_constraints = {
+        constraint["name"] for constraint in inspector.get_unique_constraints("deployment_recovery_plan")
+    }
+    assert "uq_deployment_recovery_plan_id_tenant" in recovery_plan_constraints
+    health_fks = inspector.get_foreign_keys("deployment_health_evidence")
+    assert any(
+        fk["name"] == "fk_deployment_health_site_tenant"
+        and fk["constrained_columns"] == ["site_id", "tenant_key"]
+        and fk["referred_table"] == "deployment_site"
+        and fk["referred_columns"] == ["id", "tenant_key"]
+        for fk in health_fks
+    )
+    recovery_plan_fks = inspector.get_foreign_keys("deployment_recovery_plan")
+    assert any(fk["name"] == "fk_recovery_plan_primary_site_tenant" for fk in recovery_plan_fks)
+    assert any(fk["name"] == "fk_recovery_plan_recovery_site_tenant" for fk in recovery_plan_fks)
+    recovery_run_fks = inspector.get_foreign_keys("deployment_recovery_run")
+    assert any(
+        fk["name"] == "fk_recovery_run_plan_tenant"
+        and fk["constrained_columns"] == ["plan_id", "tenant_key"]
+        and fk["referred_table"] == "deployment_recovery_plan"
+        and fk["referred_columns"] == ["id", "tenant_key"]
+        for fk in recovery_run_fks
+    )
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "tenant_key" in object_projection_columns
@@ -406,6 +433,18 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE compliance_evidence_bundle" in rendered
     assert "REVOKE UPDATE, DELETE ON compliance_evidence_bundle FROM PUBLIC" in rendered
     assert "CREATE TRIGGER compliance_evidence_bundle_no_update_delete" in rendered
+    assert "ALTER TABLE deployment_site ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY deployment_site_tenant_isolation" in rendered
+    assert "ALTER TABLE deployment_health_evidence ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY deployment_health_evidence_tenant_isolation" in rendered
+    assert "ALTER TABLE deployment_recovery_plan ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY deployment_recovery_plan_tenant_isolation" in rendered
+    assert "ALTER TABLE deployment_recovery_run ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY deployment_recovery_run_tenant_isolation" in rendered
+    assert "ALTER TABLE compliance_evidence_bundle ENABLE ROW LEVEL SECURITY" in rendered
+    assert "CREATE POLICY compliance_evidence_bundle_tenant_isolation" in rendered
+    assert "fk_deployment_health_site_tenant" in rendered
+    assert "fk_recovery_run_plan_tenant" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

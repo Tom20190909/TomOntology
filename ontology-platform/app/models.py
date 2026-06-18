@@ -217,6 +217,7 @@ class DeploymentSiteModel(Base):
     __tablename__ = "deployment_site"
     __table_args__ = (
         UniqueConstraint("tenant_key", "site_key", name="uq_deployment_site_tenant_site"),
+        UniqueConstraint("id", "tenant_key", name="uq_deployment_site_id_tenant"),
         CheckConstraint("role IN ('primary', 'secondary', 'edge', 'audit')", name="ck_deployment_site_role"),
         CheckConstraint(
             "status IN ('planned', 'healthy', 'degraded', 'unreachable', 'draining')",
@@ -246,6 +247,11 @@ class DeploymentSiteModel(Base):
 class DeploymentHealthEvidenceModel(Base):
     __tablename__ = "deployment_health_evidence"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["site_id", "tenant_key"],
+            ["deployment_site.id", "deployment_site.tenant_key"],
+            name="fk_deployment_health_site_tenant",
+        ),
         CheckConstraint(
             "status IN ('planned', 'healthy', 'degraded', 'unreachable', 'draining')",
             name="ck_deployment_health_status",
@@ -281,6 +287,17 @@ class DeploymentRecoveryPlanModel(Base):
     __tablename__ = "deployment_recovery_plan"
     __table_args__ = (
         UniqueConstraint("tenant_key", "plan_key", name="uq_deployment_recovery_plan_tenant_plan"),
+        UniqueConstraint("id", "tenant_key", name="uq_deployment_recovery_plan_id_tenant"),
+        ForeignKeyConstraint(
+            ["primary_site_id", "tenant_key"],
+            ["deployment_site.id", "deployment_site.tenant_key"],
+            name="fk_recovery_plan_primary_site_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["recovery_site_id", "tenant_key"],
+            ["deployment_site.id", "deployment_site.tenant_key"],
+            name="fk_recovery_plan_recovery_site_tenant",
+        ),
         CheckConstraint("primary_site_id <> recovery_site_id", name="ck_recovery_plan_distinct_sites"),
         CheckConstraint("status IN ('active', 'retired')", name="ck_deployment_recovery_plan_status"),
         CheckConstraint("rpo_seconds >= 0", name="ck_deployment_recovery_plan_rpo_nonnegative"),
@@ -308,6 +325,11 @@ class DeploymentRecoveryPlanModel(Base):
 class DeploymentRecoveryRunModel(Base):
     __tablename__ = "deployment_recovery_run"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["plan_id", "tenant_key"],
+            ["deployment_recovery_plan.id", "deployment_recovery_plan.tenant_key"],
+            name="fk_recovery_run_plan_tenant",
+        ),
         CheckConstraint("status IN ('passed', 'failed', 'partial')", name="ck_deployment_recovery_run_status"),
         CheckConstraint("backup_lag_seconds >= 0", name="ck_deployment_recovery_run_backup_lag_nonnegative"),
         CheckConstraint("restore_duration_seconds >= 0", name="ck_deployment_recovery_run_restore_nonnegative"),
