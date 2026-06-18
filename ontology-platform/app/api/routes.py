@@ -4,7 +4,7 @@ import datetime as dt
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.ai.agent import invoke_agent
@@ -34,7 +34,10 @@ from app.models import (
     ObjectModel,
     ObjectSetSubscriptionModel,
     ObjectTypeModel,
+    OntologyBranchModel,
     OntologyPackageModel,
+    OntologySchemaChangeModel,
+    PropertyTypeModel,
     RawBatchModel,
     SourceRegistryModel,
     TenantModel,
@@ -55,9 +58,11 @@ from app.schemas import (
     ObjectSetOp,
     ObjectSetQuery,
     ObjectSetResult,
+    OntologyBranchCreate,
     OntologyRagContextOut,
     OntologyRagSearch,
     OntologyRagSearchOut,
+    OntologySchemaChangeCreate,
     PropertyProvenanceOut,
     RawBatchCreate,
     RawBatchOut,
@@ -177,6 +182,24 @@ def install_tenant_package(
     return _package_install_out(install)
 
 
+def _installed_package_or_404(db: Session, tenant_key: str, package_name: str, actor: Actor) -> OntologyPackageModel:
+    _tenant_or_404(db, tenant_key, actor)
+    package = db.get(OntologyPackageModel, package_name)
+    if package is None:
+        raise HTTPException(404, "ontology package not found")
+    installed = db.execute(
+        select(TenantPackageInstallModel.id)
+        .where(
+            TenantPackageInstallModel.tenant_key == tenant_key,
+            TenantPackageInstallModel.package_name == package_name,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if installed is None:
+        raise HTTPException(404, "ontology package not installed for tenant")
+    return package
+
+
 def _installed_package_names(db: Session, tenant_key: str) -> list[str]:
     return [
         str(name)
@@ -192,6 +215,230 @@ def _package_visibility_clause(column: Any, package_names: set[str]) -> Any:
     if package_names:
         return or_(column.is_(None), column.in_(sorted(package_names)))
     return column.is_(None)
+
+
+def _branch_out(branch: OntologyBranchModel) -> dict[str, Any]:
+    return {
+        "id": branch.id,
+        "tenant_key": branch.tenant_key,
+        "package_name": branch.package_name,
+        "branch": branch.branch,
+        "base_branch": branch.base_branch,
+        "status": branch.status,
+        "created_by": branch.created_by,
+        "created_at": branch.created_at.isoformat(),
+        "updated_at": branch.updated_at.isoformat(),
+    }
+
+
+def _schema_change_out(branch: OntologyBranchModel, change: OntologySchemaChangeModel) -> dict[str, Any]:
+    return {
+        "id": change.id,
+        "tenant_key": branch.tenant_key,
+        "package_name": branch.package_name,
+        "branch": branch.branch,
+        "change_type": change.change_type,
+        "target_type": change.target_type,
+        "property_key": change.property_key,
+        "payload": change.payload,
+        "phase": change.phase,
+        "impact": change.impact,
+        "status": change.status,
+        "created_by": change.created_by,
+        "created_at": change.created_at.isoformat(),
+    }
+
+
+def _branch_or_404(
+    db: Session,
+    tenant_key: str,
+    package_name: str,
+    branch_name: str,
+    actor: Actor,
+) -> OntologyBranchModel:
+    _installed_package_or_404(db, tenant_key, package_name, actor)
+    branch = db.execute(
+        select(OntologyBranchModel).where(
+            OntologyBranchModel.tenant_key == tenant_key,
+            OntologyBranchModel.package_name == package_name,
+            OntologyBranchModel.branch == branch_name,
+        )
+    ).scalar_one_or_none()
+    if branch is None:
+        raise HTTPException(404, "ontology branch not found")
+    return branch
+
+
+def _object_count(db: Session, tenant_key: str, object_type: str) -> int:
+    return int(
+        db.scalar(
+            select(func.count())
+            .select_from(ObjectModel)
+            .where(
+                ObjectModel.tenant_key == tenant_key,
+                ObjectModel.type == object_type,
+                ObjectModel.deleted.is_(False),
+            )
+        )
+        or 0
+    )
+
+
+def _property_populated_count(db: Session, tenant_key: str, object_type: str, property_key: str) -> int:
+    rows = (
+        db.execute(
+            select(ObjectModel.properties).where(
+                ObjectModel.tenant_key == tenant_key,
+                ObjectModel.type == object_type,
+                ObjectModel.deleted.is_(False),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return sum(1 for properties in rows if isinstance(properties, dict) and property_key in properties)
+
+
+def _impact_for_schema_change(
+    db: Session,
+    tenant_key: str,
+    package_name: str,
+    req: OntologySchemaChangeCreate,
+) -> tuple[str, dict[str, Any]]:
+    object_type = db.get(ObjectTypeModel, req.target_type)
+    if object_type is None or object_type.package != package_name:
+        raise HTTPException(404, "object type not found in ontology package")
+    existing_property = db.execute(
+        select(PropertyTypeModel).where(
+            PropertyTypeModel.object_type_key == req.target_type,
+            PropertyTypeModel.key == req.property_key,
+        )
+    ).scalar_one_or_none()
+    object_count = _object_count(db, tenant_key, req.target_type)
+    base_impact: dict[str, Any] = {
+        "object_type": req.target_type,
+        "property_key": req.property_key,
+        "object_count": object_count,
+        "existing_property": existing_property is not None,
+    }
+    if req.change_type == "add_property":
+        requires_backfill = bool(req.payload.get("required", False))
+        return "expand", {
+            **base_impact,
+            "compatible": existing_property is None and not requires_backfill,
+            "requires_backfill": requires_backfill,
+            "reason": "new optional property" if not requires_backfill else "required property needs backfill",
+        }
+    if req.change_type == "remove_property":
+        populated_count = _property_populated_count(db, tenant_key, req.target_type, req.property_key)
+        return "contract", {
+            **base_impact,
+            "compatible": existing_property is not None and populated_count == 0,
+            "populated_count": populated_count,
+            "requires_backfill": populated_count > 0,
+            "reason": "contract is safe only after all values are migrated away",
+        }
+    target_classification = str(req.payload.get("classification", "internal"))
+    current_classification = existing_property.classification if existing_property is not None else None
+    return "migrate", {
+        **base_impact,
+        "compatible": existing_property is not None,
+        "current_classification": current_classification,
+        "target_classification": target_classification,
+        "requires_backfill": False,
+        "reason": "classification changes require policy review before merge",
+    }
+
+
+@router.post(
+    "/platform/tenants/{tenant_key}/packages/{package_name}/branches",
+    status_code=status.HTTP_201_CREATED,
+)
+def create_ontology_branch(
+    tenant_key: str,
+    package_name: str,
+    req: OntologyBranchCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _require_tenant_admin(tenant_key, actor)
+    _installed_package_or_404(db, tenant_key, package_name, actor)
+    existing = db.execute(
+        select(OntologyBranchModel).where(
+            OntologyBranchModel.tenant_key == tenant_key,
+            OntologyBranchModel.package_name == package_name,
+            OntologyBranchModel.branch == req.branch,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(409, "ontology branch already exists")
+    branch = OntologyBranchModel(
+        tenant_key=tenant_key,
+        package_name=package_name,
+        branch=req.branch,
+        base_branch=req.base_branch,
+        created_by=actor.id,
+    )
+    db.add(branch)
+    db.commit()
+    db.refresh(branch)
+    return _branch_out(branch)
+
+
+@router.get("/platform/tenants/{tenant_key}/packages/{package_name}/branches")
+def list_ontology_branches(
+    tenant_key: str,
+    package_name: str,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _installed_package_or_404(db, tenant_key, package_name, actor)
+    branches = (
+        db.execute(
+            select(OntologyBranchModel)
+            .where(
+                OntologyBranchModel.tenant_key == tenant_key,
+                OntologyBranchModel.package_name == package_name,
+            )
+            .order_by(OntologyBranchModel.created_at, OntologyBranchModel.branch)
+        )
+        .scalars()
+        .all()
+    )
+    return {"tenant_key": tenant_key, "package_name": package_name, "branches": [_branch_out(row) for row in branches]}
+
+
+@router.post(
+    "/platform/tenants/{tenant_key}/packages/{package_name}/branches/{branch_name}/changes",
+    status_code=status.HTTP_201_CREATED,
+)
+def propose_ontology_schema_change(
+    tenant_key: str,
+    package_name: str,
+    branch_name: str,
+    req: OntologySchemaChangeCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _require_tenant_admin(tenant_key, actor)
+    branch = _branch_or_404(db, tenant_key, package_name, branch_name, actor)
+    if branch.status != "open":
+        raise HTTPException(409, "ontology branch is not open")
+    phase, impact = _impact_for_schema_change(db, tenant_key, package_name, req)
+    change = OntologySchemaChangeModel(
+        branch_id=branch.id,
+        change_type=req.change_type,
+        target_type=req.target_type,
+        property_key=req.property_key,
+        payload=req.payload,
+        phase=phase,
+        impact=impact,
+        created_by=actor.id,
+    )
+    db.add(change)
+    db.commit()
+    db.refresh(change)
+    return _schema_change_out(branch, change)
 
 
 @router.get("/platform/tenants/{tenant_key}/ontology/object-types")

@@ -31,6 +31,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "tenant",
         "tenant_package_install",
         "tenant_membership",
+        "ontology_branch",
+        "ontology_schema_change",
         "object_type",
         "property_type",
         "link_type",

@@ -159,6 +159,51 @@ class TenantMembershipModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class OntologyBranchModel(Base):
+    __tablename__ = "ontology_branch"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "package_name", "branch", name="uq_ontology_branch_tenant_package_branch"),
+        Index("ix_ontology_branch_tenant_package", "tenant_key", "package_name"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    package_name: Mapped[str] = mapped_column(ForeignKey("ontology_package.name"), nullable=False)
+    branch: Mapped[str] = mapped_column(String(128), nullable=False)
+    base_branch: Mapped[str] = mapped_column(String(128), default="main")
+    status: Mapped[str] = mapped_column(String(32), default="open")
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class OntologySchemaChangeModel(Base):
+    __tablename__ = "ontology_schema_change"
+    __table_args__ = (
+        Index("ix_ontology_schema_change_branch", "branch_id"),
+        CheckConstraint(
+            "phase IN ('expand', 'migrate', 'contract')",
+            name="ck_ontology_schema_change_phase",
+        ),
+        CheckConstraint(
+            "status IN ('proposed', 'merged', 'rejected')",
+            name="ck_ontology_schema_change_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    branch_id: Mapped[int] = mapped_column(ForeignKey("ontology_branch.id"), nullable=False)
+    change_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    property_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    phase: Mapped[str] = mapped_column(String(32), nullable=False)
+    impact: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="proposed")
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class PolicyBindingModel(Base):
     __tablename__ = "policy_binding"
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)

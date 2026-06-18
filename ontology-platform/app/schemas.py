@@ -144,6 +144,19 @@ class SourceOut(BaseModel):
     created_at: dt.datetime
 
 
+# ------------------------------------------------------------------ ontology branches
+class OntologyBranchCreate(BaseModel):
+    branch: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    base_branch: str = Field(default="main", max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+
+
+class OntologySchemaChangeCreate(BaseModel):
+    change_type: Literal["add_property", "remove_property", "change_property_classification"]
+    target_type: str = Field(..., max_length=128)
+    property_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
 # ------------------------------------------------------------------ raw landing
 class RawBatchCreate(BaseModel):
     batch_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
