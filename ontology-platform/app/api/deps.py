@@ -27,6 +27,8 @@ def current_actor(
     x_actor_id: str = Header(default="alice"),
     x_tenant_id: str = Header(default="default"),
 ) -> Actor:
+    if settings.app_env == "production":
+        raise HTTPException(501, "production actor resolver is not configured")
     actor = USERS.get(x_actor_id, Actor(id=x_actor_id, roles=[], clearance="public"))
     membership = db.get(TenantMembershipModel, {"tenant_key": x_tenant_id, "actor_id": actor.id})
     if membership is None:

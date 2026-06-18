@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.db import SessionLocal, init_db
-from app.ingest.jdbc_connector import build_jdbc_pull_contract
+from app.ingest.jdbc_connector import build_jdbc_pull_contract, pull_jdbc_source
 from app.main import app
 from app.models import EditLogModel, OutboxModel, RawBatchModel, RawRowModel, SourceRegistryModel
 from app.seed.access_risk import seed
@@ -215,11 +216,6 @@ def test_jdbc_env_json_secret_resolver_is_disabled_in_production(monkeypatch) ->
         raise AssertionError("production must fail before opening a JDBC connection with env JSON secrets")
 
     monkeypatch.setattr("app.ingest.jdbc_connector.create_engine", fail_if_engine_is_opened)
-    monkeypatch.setattr("app.ingest.jdbc_connector.settings.app_env", "production")
-    monkeypatch.setenv(
-        "JDBC_AUTH_SECRETS_JSON",
-        json.dumps({"vault://jdbc/hr-readonly": {"username": "hr_reader", "password": "secret-password"}}),
-    )
     created = client.post(
         "/sources",
         json={
@@ -231,15 +227,18 @@ def test_jdbc_env_json_secret_resolver_is_disabled_in_production(monkeypatch) ->
         headers=BOB,
     )
     assert created.status_code == 201
+    monkeypatch.setattr("app.ingest.jdbc_connector.settings.app_env", "production")
+    monkeypatch.setenv(
+        "JDBC_AUTH_SECRETS_JSON",
+        json.dumps({"vault://jdbc/hr-readonly": {"username": "hr_reader", "password": "secret-password"}}),
+    )
     with SessionLocal() as db:
         outbox_count_before_pull = len(db.execute(select(OutboxModel.id)).all())
         edit_count_before_pull = len(db.execute(select(EditLogModel.id)).all())
         raw_row_count_before_pull = len(db.execute(select(RawRowModel.id)).all())
 
-    response = client.post(f"/sources/{source_key}/pull", headers=BOB)
-
-    assert response.status_code == 501
-    assert response.json()["detail"] == "production jdbc secret resolver is not configured"
+    with pytest.raises(NotImplementedError, match="production jdbc secret resolver is not configured"):
+        pull_jdbc_source(source_key, VALID_JDBC_CONFIG)
     with SessionLocal() as db:
         assert db.execute(select(RawBatchModel).where(RawBatchModel.source_key == source_key)).first() is None
         assert len(db.execute(select(RawRowModel.id)).all()) == raw_row_count_before_pull

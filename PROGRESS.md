@@ -287,7 +287,7 @@
 | H1 Secret resolver production boundary | done | Production code cannot resolve source-system credentials from inline env JSON; JDBC pulls use an explicit secret resolver boundary and fail closed without a configured provider | Done: local/test env fixture resolver preserved; production fails closed without a provider |
 | H2 Live PostgreSQL/RLS verification harness | done | A documented optional command verifies Alembic upgrade, seed, tenant context, and RLS behavior against a real PostgreSQL 16 service without replacing `make check` | Done: opt-in harness and docs are present; actual live execution requires `POSTGRES_CHECK_DATABASE_URL` |
 | H3 Eval evidence attestation | done | Autonomy gates bind to durable offline eval report evidence instead of free-form evidence blobs; stale or mismatched reports fail closed | Done: gate recording requires persisted eval report id/hash, fresh TTL, tenant match, and matching metrics |
-| H4 Production actor/auth boundary | todo | `APP_ENV=production` cannot rely on the in-memory demo actor directory as an authority; unauthenticated or unmapped actors fail closed | Keep local/test ergonomics intact |
+| H4 Production actor/auth boundary | done | `APP_ENV=production` cannot rely on the in-memory demo actor directory as an authority; unauthenticated or unmapped actors fail closed | Done: production actor dependency fails closed until a real resolver is configured |
 | H5 Deployment readiness docs and CI matrix | todo | README/CI document SQLite fast path, PostgreSQL validation path, required env vars, and migration dry-run/up/down expectations | Do after H2 defines commands |
 
 ### Post-Phase-6 Increment Notes
@@ -305,6 +305,8 @@
 - H3.1 completion: `agent_eval_report` model/migration and `record_offline_eval_report` are present; the equivalent Makefile check sequence passed with 219 tests, but this PowerShell PATH does not provide a `make` executable.
 - H3.2 RED tests added: gate recording must reject missing persisted reports, mismatched report hashes, and stale report evidence.
 - H3.2 completion: autonomy eval gates now validate tenant-scoped report id/hash, report freshness, report status for passing gates, and submitted metrics against persisted report metrics; equivalent Makefile check sequence passed with 222 tests.
+- H4 RED planned: `APP_ENV=production` must reject demo `X-Actor-Id` authentication before resolving in-memory users or tenant memberships.
+- H4 completion: `current_actor` now rejects production requests with `production actor resolver is not configured`; local demo headers remain available, and the JDBC production secret test now exercises the connector directly after local source setup.
 
 ## Working Rules
 
