@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -17,6 +19,10 @@ ALICE = {"X-Actor-Id": "alice"}
 BOB = {"X-Actor-Id": "bob"}
 
 
+def _unique_key(prefix: str) -> str:
+    return f"{prefix}.{uuid.uuid4().hex[:8]}"
+
+
 def _person_mapping(source_key: str, mapping_id: str) -> dict:
     return {
         "id": mapping_id,
@@ -32,10 +38,10 @@ def _person_mapping(source_key: str, mapping_id: str) -> dict:
 
 
 def test_weak_email_match_creates_review_candidate_without_merging() -> None:
-    source_key = "hr.er.weak"
-    batch_key = "hr.er.weak.1"
-    rule_version = "quality.er.weak"
-    mapping_id = "hr_people_er_weak_v1"
+    source_key = _unique_key("hr.er.weak")
+    batch_key = _unique_key("hr.er.weak.1")
+    rule_version = _unique_key("quality.er.weak")
+    mapping_id = _unique_key("hr_people_er_weak_v1")
     created = client.post(
         "/sources",
         json={"key": source_key, "kind": "csv", "display_name": source_key, "config": {"path": "people.csv"}},
@@ -153,8 +159,11 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
     assert candidate.match_kind == "weak"
     assert candidate.relation == "possibly_same_as"
     assert candidate.score_band == "review"
-    assert candidate.features == {"email_exact": 1.0}
+    assert round(candidate.confidence, 2) == 0.85
+    assert candidate.features == {"email_exact": 0.65, "department_exact": 0.15, "status_exact": 0.05}
     assert candidate.evidence["probabilistic"]["email"]["strategy"] == "same_normalized_email"
+    assert candidate.evidence["probabilistic"]["department"]["matched"] is True
+    assert candidate.evidence["probabilistic"]["status"]["matched"] is True
     assert candidate.evidence["graph_context"]["shared_links"] == []
     assert candidate.status == "pending"
     assert candidate.confidence < 1

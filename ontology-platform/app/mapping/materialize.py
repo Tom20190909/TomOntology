@@ -245,7 +245,7 @@ def _weak_email_candidates(
             continue
         existing_email = obj.properties.get("email")
         if isinstance(existing_email, str) and existing_email.strip().lower() == normalized:
-            candidates.append(_weak_email_candidate(target_type, obj.rid, right_rid))
+            candidates.append(_weak_email_candidate(target_type, obj.rid, right_rid, obj.properties, properties))
     for pending in pending_creates:
         if (
             pending.get("tenant_key") != tenant_key
@@ -258,27 +258,69 @@ def _weak_email_candidates(
             continue
         pending_email = pending_properties.get("email")
         if isinstance(pending_email, str) and pending_email.strip().lower() == normalized:
-            candidates.append(_weak_email_candidate(target_type, str(pending["rid"]), right_rid))
+            candidates.append(
+                _weak_email_candidate(target_type, str(pending["rid"]), right_rid, pending_properties, properties)
+            )
     return candidates
 
 
-def _weak_email_candidate(target_type: str, left_rid: str, right_rid: str) -> dict[str, Any]:
+def _weak_email_candidate(
+    target_type: str,
+    left_rid: str,
+    right_rid: str,
+    left_properties: dict[str, Any],
+    right_properties: dict[str, Any],
+) -> dict[str, Any]:
+    features, evidence = _probabilistic_identity_features(left_properties, right_properties)
+    confidence = round(sum(features.values()), 4)
     return {
         "object_type": target_type,
         "left_rid": left_rid,
         "right_rid": right_rid,
         "match_kind": "weak",
         "relation": "possibly_same_as",
-        "confidence": 0.65,
+        "confidence": min(confidence, 0.99),
         "reason": {"field": "email", "strategy": "same_normalized_email"},
-        "features": {"email_exact": 1.0},
-        "evidence": {
-            "probabilistic": {"email": {"strategy": "same_normalized_email", "weight": 0.65}},
-            "graph_context": {"shared_links": []},
-        },
-        "score_band": "review",
+        "features": features,
+        "evidence": evidence,
+        "score_band": _score_band(confidence),
         "match_version": "weak-email-v1",
     }
+
+
+def _probabilistic_identity_features(
+    left_properties: dict[str, Any],
+    right_properties: dict[str, Any],
+) -> tuple[dict[str, float], dict[str, Any]]:
+    features = {"email_exact": 0.65}
+    department_match = _same_string_value(left_properties, right_properties, "department")
+    status_match = _same_string_value(left_properties, right_properties, "status")
+    if department_match:
+        features["department_exact"] = 0.15
+    if status_match:
+        features["status_exact"] = 0.05
+    return features, {
+        "probabilistic": {
+            "email": {"strategy": "same_normalized_email", "weight": 0.65},
+            "department": {"matched": department_match, "weight": 0.15},
+            "status": {"matched": status_match, "weight": 0.05},
+        },
+        "graph_context": {"shared_links": []},
+    }
+
+
+def _same_string_value(left_properties: dict[str, Any], right_properties: dict[str, Any], key: str) -> bool:
+    left = left_properties.get(key)
+    right = right_properties.get(key)
+    return isinstance(left, str) and isinstance(right, str) and left.strip().lower() == right.strip().lower()
+
+
+def _score_band(confidence: float) -> str:
+    if confidence >= 0.92:
+        return "auto"
+    if confidence >= 0.5:
+        return "review"
+    return "reject"
 
 
 def _deterministic_rid(tenant_key: str, target_type: str, primary_key: dict[str, Any]) -> str:
