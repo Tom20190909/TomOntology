@@ -185,16 +185,22 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
         return _deny(db, actor, req, "T0 agents cannot draft or invoke actions")
     if req.autonomy_tier == "T3":
         gate_scope = _autonomy_gate_scope(req)
+        gate = _passing_autonomy_eval_gate(db, actor=actor, autonomy_tier=req.autonomy_tier, scope=gate_scope)
+        decision_extra = {
+            "eval_gate_required": True,
+            "eval_gate_passed": gate is not None,
+            "eval_gate_scope": gate_scope,
+            "t3_enabled": False,
+        }
+        if gate is not None:
+            decision_extra["eval_gate_id"] = gate.id
+            decision_extra["eval_gate_evidence_hash"] = gate.evidence_hash
         return _deny(
             db,
             actor,
             req,
             "T3 autonomy is not enabled until stronger eval evidence exists",
-            decision_extra={
-                "eval_gate_required": True,
-                "eval_gate_passed": False,
-                "eval_gate_scope": gate_scope,
-            },
+            decision_extra=decision_extra,
         )
 
     binding: AgentToolBindingModel | None = None

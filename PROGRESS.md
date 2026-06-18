@@ -249,6 +249,8 @@
 - Autonomy eval gates can now be recorded by tenant admin/auditor APIs with explicit metric thresholds, pass/fail status, stable evidence hash, and immutable audit binding.
 - RED tests added for bounded T2 automatic execution: passed gate auto-applies `risk.mark_false_positive`, while high-risk `asset.revoke_access` remains denied before RAG/action preview even with a gate.
 - T2 bounded automatic execution is enabled only for low/medium risk tool bindings with a passed eval gate; applied actions still go through Action runtime and emit agent/action audit evidence.
+- RED test added for T3 fail-closed audit clarity: a recorded T3 gate must be acknowledged in denial audit while T3 execution remains disabled.
+- T3 remains execution-disabled in Phase 6, but denial audit now records any matching passed T3 gate id/evidence hash plus `t3_enabled=false`.
 
 ## Working Rules
 

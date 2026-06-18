@@ -52,9 +52,9 @@ def _count_false_positive_edits(rid: str = "ri.riskfinding.rf1") -> int:
         )
 
 
-def _gate_payload(*, scope: str, metric: float = 1.0) -> dict:
+def _gate_payload(*, scope: str, metric: float = 1.0, autonomy_tier: str = "T2") -> dict:
     return {
-        "autonomy_tier": "T2",
+        "autonomy_tier": autonomy_tier,
         "scope": scope,
         "thresholds": {
             "tool_permission_accuracy": 0.99,
@@ -69,10 +69,16 @@ def _gate_payload(*, scope: str, metric: float = 1.0) -> dict:
     }
 
 
-def _record_gate(*, scope: str, metric: float = 1.0, headers: dict[str, str] | None = None) -> dict:
+def _record_gate(
+    *,
+    scope: str,
+    metric: float = 1.0,
+    autonomy_tier: str = "T2",
+    headers: dict[str, str] | None = None,
+) -> dict:
     response = client.post(
         "/platform/tenants/default/ai/autonomy/eval-gates",
-        json=_gate_payload(scope=scope, metric=metric),
+        json=_gate_payload(scope=scope, metric=metric, autonomy_tier=autonomy_tier),
         headers=headers or BOB,
     )
     assert response.status_code == 201
@@ -315,3 +321,35 @@ def test_t3_agent_action_fails_closed_until_stronger_eval_gate_exists(monkeypatc
     assert body["approval_id"] is None
     assert _count_agent_drafts("risk.mark_false_positive") == before_drafts
     assert _count_action_audits("risk.mark_false_positive") == before_action_audits
+
+
+def test_t3_agent_remains_disabled_but_audits_recorded_gate(monkeypatch) -> None:
+    gate = _record_gate(scope="action:risk.mark_false_positive", autonomy_tier="T3")
+
+    def fail_if_rag_is_called(*_args, **_kwargs):
+        raise AssertionError("T3 must remain disabled before RAG retrieval")
+
+    monkeypatch.setattr("app.ai.agent.search_contexts", fail_if_rag_is_called)
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "mark visible finding false positive",
+            "autonomy_tier": "T3",
+            "action_key": "risk.mark_false_positive",
+            "action_input": {"finding_rid": "ri.riskfinding.rf1"},
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "denied"
+
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+    assert audit is not None
+    assert audit.decision["eval_gate_passed"] is True
+    assert audit.decision["eval_gate_id"] == gate["id"]
+    assert audit.decision["eval_gate_evidence_hash"] == gate["evidence_hash"]
+    assert audit.decision["t3_enabled"] is False
