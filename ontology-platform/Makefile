@@ -18,5 +18,5 @@ check:
 alembic-dry-run:
 	alembic -x database_url=postgresql+psycopg://ontology:ontology@localhost:5432/ontology upgrade head --sql
 
-postgres-check: # requires POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://...
+postgres-check: # requires POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://...; optional POSTGRES_MIGRATION_DATABASE_URL=...
 	python scripts/postgres_check.py

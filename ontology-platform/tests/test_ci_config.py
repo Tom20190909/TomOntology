@@ -45,6 +45,7 @@ def test_makefile_exposes_opt_in_postgres_check() -> None:
 
     assert "postgres-check:" in text
     assert "POSTGRES_CHECK_DATABASE_URL" in text
+    assert "POSTGRES_MIGRATION_DATABASE_URL" in text
     assert "scripts/postgres_check.py" in text
 
 
@@ -54,6 +55,7 @@ def test_readme_documents_opt_in_postgres_check() -> None:
 
     assert "make postgres-check" in text
     assert "POSTGRES_CHECK_DATABASE_URL" in text
+    assert "POSTGRES_MIGRATION_DATABASE_URL" in text
     assert "not part of `make check`" in text
 
 

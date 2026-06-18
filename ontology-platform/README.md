@@ -32,14 +32,22 @@ docker compose up -d                   # postgres / opensearch / redis / api
 ## Optional PostgreSQL/RLS Check
 
 `make check` remains the daily green/red signal and does not require Docker or an external PostgreSQL service.
-When you need to verify real PostgreSQL migration, seed data, tenant context, and RLS behavior, provide an explicit PostgreSQL 16 URL:
+When you need to verify real PostgreSQL migration, seed data, tenant context, and RLS behavior, provide an explicit PostgreSQL 16 runtime URL:
 
 ```bash
 POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://app_user:app_password@localhost:5432/ontology_test make postgres-check
 ```
 
-This command is not part of `make check`. It runs Alembic upgrade, seeds the access-risk ontology, installs the PostgreSQL policy context, and checks that `alice` cannot directly read the secret asset while `bob` can read the authorized secret asset.
-If PostgreSQL owner bypass makes RLS ineffective, the command fails; production validation should use the application runtime role or a database configuration that forces RLS.
+If migrations require an owner role, keep the RLS proof on the runtime role and pass the migrator separately:
+
+```bash
+POSTGRES_MIGRATION_DATABASE_URL=postgresql+psycopg://owner:owner_password@localhost:5432/ontology_test \
+POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://app_user:app_password@localhost:5432/ontology_test \
+make postgres-check
+```
+
+This command is not part of `make check`. It runs Alembic upgrade through `POSTGRES_MIGRATION_DATABASE_URL` when provided, then seeds the access-risk ontology and checks RLS through `POSTGRES_CHECK_DATABASE_URL`.
+The runtime URL must use a role without `BYPASSRLS`; if PostgreSQL owner bypass makes RLS ineffective, the command fails.
 
 ## Deployment Readiness Matrix
 
@@ -56,7 +64,7 @@ CI also runs the PostgreSQL migration dry-run and a SQLite migration up/down che
 | SQLite fast path | `make check` | Lint, format check, mypy, and the full test suite without external services |
 | PostgreSQL migration dry-run | `make alembic-dry-run` | Render production PostgreSQL DDL, including RLS and append-only audit/evidence controls |
 | SQLite migration up/down | `alembic upgrade head` then `alembic downgrade base` | Prove migrations can apply and roll back on the unit-test fast path |
-| Optional live PostgreSQL/RLS | `POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://... make postgres-check` | Verify migrations, seed data, tenant context, and RLS against a real PostgreSQL 16 database |
+| Optional live PostgreSQL/RLS | `POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://... make postgres-check` | Verify migrations, seed data, tenant context, and RLS against a real PostgreSQL 16 database; use `POSTGRES_MIGRATION_DATABASE_URL` for a separate owner migrator |
 
 Required production environment variables:
 

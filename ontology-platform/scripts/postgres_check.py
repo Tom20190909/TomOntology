@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -18,22 +19,47 @@ from app.db import _alembic_config  # noqa: E402
 from app.seed.access_risk import seed  # noqa: E402
 
 POSTGRES_CHECK_DATABASE_URL = "POSTGRES_CHECK_DATABASE_URL"
+POSTGRES_MIGRATION_DATABASE_URL = "POSTGRES_MIGRATION_DATABASE_URL"
 
 
-def database_url_from_env() -> str:
-    database_url = os.environ.get(POSTGRES_CHECK_DATABASE_URL, "").strip()
+@dataclass(frozen=True)
+class PostgresCheckUrls:
+    migration_url: str
+    runtime_url: str
+
+
+def _postgres_url_from_env(var_name: str, *, required: bool = True) -> str:
+    database_url = os.environ.get(var_name, "").strip()
     if not database_url:
-        raise RuntimeError(f"{POSTGRES_CHECK_DATABASE_URL} is required")
+        if required:
+            raise RuntimeError(f"{var_name} is required")
+        return ""
     lowered = database_url.lower()
     if lowered.startswith("sqlite") or not lowered.startswith("postgresql"):
-        raise RuntimeError(f"{POSTGRES_CHECK_DATABASE_URL} requires a PostgreSQL URL")
+        raise RuntimeError(f"{var_name} requires a PostgreSQL URL")
     return database_url
 
 
-def run(database_url: str | None = None) -> None:
-    database_url = database_url or database_url_from_env()
-    alembic_command.upgrade(_alembic_config(database_url), "head")
-    engine = create_engine(database_url, future=True)
+def database_url_from_env() -> str:
+    return _postgres_url_from_env(POSTGRES_CHECK_DATABASE_URL)
+
+
+def database_urls_from_env() -> PostgresCheckUrls:
+    runtime_url = database_url_from_env()
+    migration_url = _postgres_url_from_env(POSTGRES_MIGRATION_DATABASE_URL, required=False) or runtime_url
+    return PostgresCheckUrls(migration_url=migration_url, runtime_url=runtime_url)
+
+
+def run(database_url: str | None = None, *, migration_database_url: str | None = None) -> None:
+    if database_url is None:
+        urls = database_urls_from_env()
+        runtime_url = urls.runtime_url
+        migration_url = urls.migration_url
+    else:
+        runtime_url = database_url
+        migration_url = migration_database_url or database_url
+    alembic_command.upgrade(_alembic_config(migration_url), "head")
+    engine = create_engine(runtime_url, future=True)
     try:
         with Session(engine, future=True) as db:
             seed(db)
