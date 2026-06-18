@@ -298,6 +298,8 @@
 - H1 completion: `make check` passed with 214 tests after the production JDBC secret boundary change.
 - H2 RED tests planned: expose `postgres-check` as an opt-in Make target and require a non-SQLite `POSTGRES_CHECK_DATABASE_URL` before the harness can run.
 - H2 opt-in harness added: `make postgres-check` runs `scripts/postgres_check.py`, requires `POSTGRES_CHECK_DATABASE_URL`, upgrades Alembic, seeds data, installs PG policy context, and checks alice/bob secret-asset RLS visibility.
+- H2 RED docs test added: README must document `make postgres-check`, `POSTGRES_CHECK_DATABASE_URL`, and that the command is not part of `make check`.
+- H2 docs added: README documents the opt-in PostgreSQL/RLS check, its required URL, and the owner-bypass failure mode.
 
 ## Working Rules
 

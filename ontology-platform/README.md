@@ -29,6 +29,18 @@ cp .env.example .env                   # 把 DATABASE_URL 改成 postgresql+psyc
 docker compose up -d                   # postgres / opensearch / redis / api
 ```
 
+## Optional PostgreSQL/RLS Check
+
+`make check` remains the daily green/red signal and does not require Docker or an external PostgreSQL service.
+When you need to verify real PostgreSQL migration, seed data, tenant context, and RLS behavior, provide an explicit PostgreSQL 16 URL:
+
+```bash
+POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://app_user:app_password@localhost:5432/ontology_test make postgres-check
+```
+
+This command is not part of `make check`. It runs Alembic upgrade, seeds the access-risk ontology, installs the PostgreSQL policy context, and checks that `alice` cannot directly read the secret asset while `bob` can read the authorized secret asset.
+If PostgreSQL owner bypass makes RLS ineffective, the command fails; production validation should use the application runtime role or a database configuration that forces RLS.
+
 ## API 速览
 
 样例内置两个用户（通过请求头 `X-Actor-Id` 切换，演示权限）：
