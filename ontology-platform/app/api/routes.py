@@ -311,6 +311,20 @@ def _property_populated_count(db: Session, tenant_key: str, object_type: str, pr
     return sum(1 for properties in rows if isinstance(properties, dict) and property_key in properties)
 
 
+def _property_populated_count_global(db: Session, object_type: str, property_key: str) -> int:
+    rows = (
+        db.execute(
+            select(ObjectModel.properties).where(
+                ObjectModel.type == object_type,
+                ObjectModel.deleted.is_(False),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return sum(1 for properties in rows if isinstance(properties, dict) and property_key in properties)
+
+
 def _impact_for_schema_change(
     db: Session,
     tenant_key: str,
@@ -615,7 +629,7 @@ def rollback_ontology_branch(
     for change in changes:
         if change.change_type != "add_property" or change.phase != "expand" or change.property_key is None:
             raise HTTPException(409, "only expand add_property branches can be rolled back automatically")
-        populated_count = _property_populated_count(db, tenant_key, change.target_type, change.property_key)
+        populated_count = _property_populated_count_global(db, change.target_type, change.property_key)
         if populated_count > 0:
             raise HTTPException(409, "schema change has populated values and cannot be rolled back automatically")
 

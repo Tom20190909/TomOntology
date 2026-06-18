@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import select
 
 from app.db import SessionLocal
-from app.models import AuditLogModel, ObjectModel, PropertyTypeModel
+from app.models import AuditLogModel, ObjectModel, PropertyTypeModel, TenantModel
 from tests.test_smoke import ALICE, BOB, client
 
 
@@ -186,6 +186,42 @@ def test_rollback_branch_with_populated_property_is_blocked() -> None:
 
     assert rollback.status_code == 409
     assert any(prop["key"] == property_key for prop in object_type.json()["properties"])
+
+
+def test_rollback_checks_populated_values_across_all_tenants() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-rollback-tenant-block")
+    property_key = _unique_key("tenantRollbackBlock")
+    tenant_key = _unique_key("rollback-tenant")
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    with SessionLocal() as db:
+        db.add(TenantModel(key=tenant_key, display_name=tenant_key))
+        db.add(
+            ObjectModel(
+                rid=f"ri.riskfinding.{tenant_key}",
+                tenant_key=tenant_key,
+                type="RiskFinding",
+                primary_key={"id": tenant_key},
+                properties={property_key: "assigned"},
+                security={"classification": "internal"},
+            )
+        )
+        db.commit()
+
+    rollback = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/rollback",
+        headers=BOB,
+    )
+
+    assert rollback.status_code == 409
 
 
 def test_abandon_open_branch_rejects_proposed_changes_and_audits() -> None:
