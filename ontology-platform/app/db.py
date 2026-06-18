@@ -3,7 +3,7 @@ from pathlib import Path
 
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
@@ -53,6 +53,33 @@ def init_db() -> None:
 
     if _is_sqlite_url(database_url):
         Base.metadata.create_all(bind=engine)
+        _ensure_sqlite_fast_path_columns()
         return
 
     alembic_command.upgrade(_alembic_config(database_url), "head")
+
+
+def _ensure_sqlite_fast_path_columns() -> None:
+    inspector = inspect(engine)
+    if "entity_resolution_candidate" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("entity_resolution_candidate")}
+    statements = []
+    if "relation" not in columns:
+        statements.append(
+            "ALTER TABLE entity_resolution_candidate "
+            "ADD COLUMN relation VARCHAR(32) NOT NULL DEFAULT 'possibly_same_as'"
+        )
+    if "features" not in columns:
+        statements.append("ALTER TABLE entity_resolution_candidate ADD COLUMN features JSON NOT NULL DEFAULT '{}'")
+    if "evidence" not in columns:
+        statements.append("ALTER TABLE entity_resolution_candidate ADD COLUMN evidence JSON NOT NULL DEFAULT '{}'")
+    if "score_band" not in columns:
+        statements.append(
+            "ALTER TABLE entity_resolution_candidate ADD COLUMN score_band VARCHAR(32) NOT NULL DEFAULT 'review'"
+        )
+    if not statements:
+        return
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))

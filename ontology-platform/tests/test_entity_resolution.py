@@ -151,6 +151,11 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
     assert created_obj.deleted is False
     assert candidate.object_type == "Person"
     assert candidate.match_kind == "weak"
+    assert candidate.relation == "possibly_same_as"
+    assert candidate.score_band == "review"
+    assert candidate.features == {"email_exact": 1.0}
+    assert candidate.evidence["probabilistic"]["email"]["strategy"] == "same_normalized_email"
+    assert candidate.evidence["graph_context"]["shared_links"] == []
     assert candidate.status == "pending"
     assert candidate.confidence < 1
     assert candidate.reason == {"field": "email", "strategy": "same_normalized_email"}

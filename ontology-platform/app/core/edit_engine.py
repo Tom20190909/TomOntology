@@ -372,17 +372,29 @@ def apply(
                     left_rid = candidate.get("left_rid")
                     right_rid = candidate.get("right_rid")
                     match_kind = candidate.get("match_kind")
+                    relation = candidate.get("relation", "possibly_same_as")
                     confidence = candidate.get("confidence")
                     reason = candidate.get("reason")
+                    features = candidate.get("features", {})
+                    evidence = candidate.get("evidence", {})
+                    score_band = candidate.get("score_band", "review")
                     match_version = candidate.get("match_version")
                     if not all(isinstance(value, str) and value for value in (object_type, left_rid, right_rid)):
                         raise ValueError("entity resolution candidate is missing object identity")
                     if match_kind != "weak":
                         raise ValueError("entity resolution candidate match_kind is invalid")
+                    if relation not in {"same_as", "possibly_same_as", "conflicts_with", "supersedes"}:
+                        raise ValueError("entity resolution candidate relation is invalid")
                     if not isinstance(confidence, int | float) or confidence <= 0 or confidence >= 1:
                         raise ValueError("entity resolution candidate confidence must be between 0 and 1")
                     if not isinstance(reason, dict):
                         raise ValueError("entity resolution candidate reason must be an object")
+                    if not isinstance(features, dict):
+                        raise ValueError("entity resolution candidate features must be an object")
+                    if not isinstance(evidence, dict):
+                        raise ValueError("entity resolution candidate evidence must be an object")
+                    if score_band not in {"auto", "review", "reject"}:
+                        raise ValueError("entity resolution candidate score_band is invalid")
                     if not isinstance(match_version, str) or not match_version:
                         raise ValueError("entity resolution candidate match_version is required")
                     left = db.get(ObjectModel, left_rid)
@@ -408,9 +420,13 @@ def apply(
                             left_rid=left_rid,
                             right_rid=right_rid,
                             match_kind=match_kind,
+                            relation=str(relation),
                             status="pending",
                             confidence=float(confidence),
                             reason=reason,
+                            features=features,
+                            evidence=evidence,
+                            score_band=str(score_band),
                             match_version=match_version,
                             created_by=actor,
                         )

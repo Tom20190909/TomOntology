@@ -324,6 +324,11 @@ class EntityResolutionCandidateModel(Base):
         CheckConstraint("left_rid <> right_rid", name="ck_er_candidate_distinct_rids"),
         CheckConstraint("confidence > 0 AND confidence < 1", name="ck_er_candidate_confidence_range"),
         CheckConstraint("match_kind IN ('weak')", name="ck_er_candidate_match_kind"),
+        CheckConstraint(
+            "relation IN ('same_as', 'possibly_same_as', 'conflicts_with', 'supersedes')",
+            name="ck_er_candidate_relation",
+        ),
+        CheckConstraint("score_band IN ('auto', 'review', 'reject')", name="ck_er_candidate_score_band"),
         CheckConstraint("status IN ('pending', 'accepted')", name="ck_er_candidate_status"),
         Index("ix_er_candidate_status_created_at", "status", "created_at"),
         Index("ix_er_candidate_left_rid", "left_rid"),
@@ -335,9 +340,13 @@ class EntityResolutionCandidateModel(Base):
     left_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
     right_rid: Mapped[str] = mapped_column(ForeignKey("obj.rid"), nullable=False)
     match_kind: Mapped[str] = mapped_column(String(32))
+    relation: Mapped[str] = mapped_column(String(32), default="possibly_same_as")
     status: Mapped[str] = mapped_column(String(32), default="pending")
     confidence: Mapped[float] = mapped_column(Float)
     reason: Mapped[dict] = mapped_column(JSON, default=dict)
+    features: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    score_band: Mapped[str] = mapped_column(String(32), default="review")
     match_version: Mapped[str] = mapped_column(String(128))
     created_by: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)

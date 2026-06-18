@@ -83,6 +83,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert "tenant_key" in vector_projection_columns
     graph_projection_columns = {column["name"] for column in inspector.get_columns("graph_link_projection")}
     assert "tenant_key" in graph_projection_columns
+    er_candidate_columns = {column["name"] for column in inspector.get_columns("entity_resolution_candidate")}
+    assert {"relation", "features", "evidence", "score_band"} <= er_candidate_columns
 
     edit_indexes = inspector.get_indexes("edit_log")
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
@@ -328,6 +330,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE entity_resolution_candidate" in rendered
     assert "ck_er_candidate_distinct_rids" in rendered
     assert "ck_er_candidate_confidence_range" in rendered
+    assert "ALTER TABLE entity_resolution_candidate ADD COLUMN relation" in rendered
     assert "CREATE TABLE projection_checkpoint" in rendered
     assert "CREATE TABLE object_search_projection" in rendered
     assert "ALTER TABLE object_search_projection ADD COLUMN property_classifications" in rendered

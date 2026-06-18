@@ -176,6 +176,11 @@
 - Residual production concern: `property_type` remains a global package metamodel in this phase; tenant-local package forks should be handled as a later marketplace/versioning enhancement, not by silently tenant-scoping property metadata mid-phase.
 - Next step: P6.3 advanced entity resolution with probabilistic and graph-context evidence.
 
+### P6.3 Increment Notes
+
+- Planned order: candidate schema/evidence metadata -> probabilistic scoring -> graph-context evidence -> eval gate and calibrated thresholds.
+- ER candidates now carry P6.3 metadata: relation, score band, probabilistic features, and graph evidence, with Alembic migration coverage.
+
 ## Working Rules
 
 - One green increment equals one commit.

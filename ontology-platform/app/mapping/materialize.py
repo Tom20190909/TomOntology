@@ -268,8 +268,15 @@ def _weak_email_candidate(target_type: str, left_rid: str, right_rid: str) -> di
         "left_rid": left_rid,
         "right_rid": right_rid,
         "match_kind": "weak",
+        "relation": "possibly_same_as",
         "confidence": 0.65,
         "reason": {"field": "email", "strategy": "same_normalized_email"},
+        "features": {"email_exact": 1.0},
+        "evidence": {
+            "probabilistic": {"email": {"strategy": "same_normalized_email", "weight": 0.65}},
+            "graph_context": {"shared_links": []},
+        },
+        "score_band": "review",
         "match_version": "weak-email-v1",
     }
 
