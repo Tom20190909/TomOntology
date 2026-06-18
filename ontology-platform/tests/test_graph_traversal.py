@@ -20,17 +20,22 @@ with SessionLocal() as _db:
 
 def _ensure_projected_edge(from_rid: str, link_type: str, to_rid: str, email: str) -> None:
     with SessionLocal() as db:
-        if db.get(ObjectModel, from_rid) is None:
+        for obj in db.execute(select(ObjectModel).where(ObjectModel.rid.like("ri.person.graph_%"))).scalars():
+            obj.security = {"classification": "secret", "compartments": ["project-x"]}
+        existing_person = db.get(ObjectModel, from_rid)
+        if existing_person is None:
             db.add(
                 ObjectModel(
                     rid=from_rid,
                     type="Person",
                     primary_key={"employee_id": from_rid},
                     properties={"email": email, "status": "active"},
-                    security={"classification": "internal"},
+                    security={"classification": "secret", "compartments": ["project-x"]},
                     provenance={"test": "graph_traversal"},
                 )
             )
+        else:
+            existing_person.security = {"classification": "secret", "compartments": ["project-x"]}
         outbox = OutboxModel(topic="test.graph.traversal", payload={"test": "projected-edge"})
         db.add(outbox)
         db.flush()
@@ -278,6 +283,31 @@ def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> No
     assert any(link.from_rid == person_rid for link in incoming)
     assert any("graph_link_projection" in statement for statement in statements)
     assert all("obj_link" not in statement for statement in statements)
+
+
+def test_object_out_links_use_graph_projection_not_raw_links() -> None:
+    person_rid = f"ri.person.graph_object_links.{uuid.uuid4().hex[:8]}"
+    email = f"graph-object-links-{uuid.uuid4().hex[:8]}@example.test"
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
+    statements: list[str] = []
+
+    def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+        statements.append(str(statement))
+
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        response = client.get(f"/objects/{person_rid}", headers=BOB)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert response.status_code == 200
+    assert response.json()["links"]["accessedAsset"] == ["ri.asset.crm"]
+    assert any("graph_link_projection" in statement for statement in statements)
+    assert not [
+        statement
+        for statement in statements
+        if "obj_link.link_type" in statement and "obj_link.to_rid" in statement and "obj_link.from_rid" in statement
+    ]
 
 
 def test_seed_does_not_mutate_graph_checkpoint_after_objects_exist() -> None:

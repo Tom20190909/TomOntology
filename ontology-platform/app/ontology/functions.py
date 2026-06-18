@@ -22,7 +22,7 @@ from app.ingest.quality import evaluate_quality_rules
 from app.mapping.materialize import materialize_clean_rows
 from app.models import (
     EntityResolutionCandidateModel,
-    LinkModel,
+    GraphLinkProjectionModel,
     ObjectModel,
     RawBatchModel,
     RawQualityDecisionModel,
@@ -40,10 +40,16 @@ HIGH_ACCESS_THRESHOLD = 0.5
 def _risk_score_evaluation(db: Session, obj: ObjectModel) -> dict[str, Any]:
     rows = (
         db.execute(
-            select(LinkModel.to_rid, ObjectModel.type, ObjectModel.security)
-            .join(ObjectModel, ObjectModel.rid == LinkModel.to_rid)
-            .where(LinkModel.from_rid == obj.rid, LinkModel.link_type == "accessedAsset")
-            .order_by(LinkModel.to_rid)
+            select(GraphLinkProjectionModel.to_rid, ObjectModel.type, ObjectModel.security)
+            .join(ObjectModel, ObjectModel.rid == GraphLinkProjectionModel.to_rid)
+            .where(
+                GraphLinkProjectionModel.tenant_key == obj.tenant_key,
+                GraphLinkProjectionModel.from_rid == obj.rid,
+                GraphLinkProjectionModel.link_type == "accessedAsset",
+                GraphLinkProjectionModel.deleted.is_(False),
+                ObjectModel.deleted.is_(False),
+            )
+            .order_by(GraphLinkProjectionModel.to_rid)
         )
         .mappings()
         .all()

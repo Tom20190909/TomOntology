@@ -68,6 +68,7 @@ def _json_property_expr(prop: str, data_type: str):
 def _object_metadata_select():
     return select(
         ObjectModel.rid,
+        ObjectModel.tenant_key,
         ObjectModel.type,
         ObjectModel.primary_key,
         ObjectModel.security,
@@ -80,6 +81,7 @@ def _item_from_row(row: dict[str, Any]) -> ObjectSetItem:
     security["effective_classification"] = security.get("classification", "internal")
     return {
         "rid": row["rid"],
+        "tenant_key": row["tenant_key"],
         "type": row["type"],
         "primary_key": row["primary_key"],
         "security": security,
@@ -119,6 +121,7 @@ def _visible_objects_by_rid(db: Session, rids: list[str], actor: Actor) -> dict[
 def _derived_stub(item: ObjectSetItem) -> ObjectModel:
     return ObjectModel(
         rid=item["rid"],
+        tenant_key=item["tenant_key"],
         type=item["type"],
         primary_key=item["primary_key"],
         properties={},
@@ -152,13 +155,26 @@ def _derived_values(db: Session, item: ObjectSetItem) -> dict[str, tuple[object,
 
 
 def _visible_links_of(db: Session, rid: str, actor: Actor) -> dict[str, list[str]]:
-    rows = db.execute(select(LinkModel.link_type, LinkModel.to_rid).where(LinkModel.from_rid == rid)).all()
-    target_rids = [to_rid for _, to_rid in rows]
-    visible_targets = _visible_objects_by_rid(db, target_rids, actor)
+    visibility_clause = _visibility_clause(db, actor)
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if visibility_clause is False or not visible_types:
+        return {}
+    rows = db.execute(
+        select(GraphLinkProjectionModel.link_type, GraphLinkProjectionModel.to_rid)
+        .join(ObjectModel, ObjectModel.rid == GraphLinkProjectionModel.to_rid)
+        .where(
+            GraphLinkProjectionModel.tenant_key == actor.tenant_id,
+            GraphLinkProjectionModel.from_rid == rid,
+            GraphLinkProjectionModel.deleted.is_(False),
+            ObjectModel.deleted.is_(False),
+            ObjectModel.type.in_(visible_types),
+            visibility_clause,
+        )
+        .order_by(GraphLinkProjectionModel.id)
+    ).all()
     out: dict[str, list[str]] = {}
     for link_type, to_rid in rows:
-        if to_rid in visible_targets:
-            out.setdefault(link_type, []).append(to_rid)
+        out.setdefault(str(link_type), []).append(str(to_rid))
     return out
 
 
@@ -415,6 +431,7 @@ def _apply_traverse(
             select(
                 GraphLinkProjectionModel.from_rid.label("from_rid"),
                 ObjectModel.rid.label("rid"),
+                ObjectModel.tenant_key.label("tenant_key"),
                 ObjectModel.type.label("type"),
                 ObjectModel.primary_key.label("primary_key"),
                 ObjectModel.security.label("security"),

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core import action_runtime
 from app.models import ActionTypeModel, ObjectModel, OutboxModel, ProjectionCheckpointModel
+from app.projections.worker import run_projection_once
 from app.schemas import ActionInvoke, Actor
 
 CHECKPOINT = "rule_access_risk"
@@ -26,6 +27,7 @@ class RuleRunResult:
 
 def run_access_risk_rules_once(db: Session, batch_size: int = 100) -> RuleRunResult:
     db.flush()
+    run_projection_once(db, batch_size=batch_size)
     checkpoint = _checkpoint(db)
     events = (
         db.execute(

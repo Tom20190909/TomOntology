@@ -207,6 +207,7 @@
 - ObjectSet traversal now enforces a bounded fanout gate via `maxEdges`, records edge limits and truncation in plan evidence, and keeps hidden edges out of counts.
 - Independent review High fixes: traversal freshness now fails closed on missing/stale graph checkpoints with pending link/unlink outbox detection, and seed graph backfill is limited to fixed seed links without advancing existing checkpoints.
 - Independent review fanout fix: traversal now fails closed on fanout limit exceed instead of returning partial relationship results.
+- Object output links and derived risk graph reads now use `graph_link_projection`; rule worker catches graph projection up before evaluating access-risk rules.
 
 ## Working Rules
 
