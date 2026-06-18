@@ -280,6 +280,20 @@
 - Residual production work remains environment-level: live PostgreSQL/RLS integration execution, real deployment roles/secret manager wiring, and production eval evidence signing/attestation outside the scaffold.
 - Next step: wait for confirmation before defining the post-Phase-6 hardening/production rollout backlog.
 
+## Current Milestone: Post-Phase-6 Production Hardening
+
+| Story | Status | Acceptance Criteria | Next Step |
+|---|---|---|---|
+| H1 Secret resolver production boundary | todo | Production code cannot resolve source-system credentials from inline env JSON; JDBC pulls use an explicit secret resolver boundary and fail closed without a configured provider | Start with tests around JDBC secret resolution in production vs local |
+| H2 Live PostgreSQL/RLS verification harness | todo | A documented optional command verifies Alembic upgrade, seed, tenant context, and RLS behavior against a real PostgreSQL 16 service without replacing `make check` | Do after H1; avoid mandatory Docker dependency in `make check` |
+| H3 Eval evidence attestation | todo | Autonomy gates bind to durable offline eval report evidence instead of free-form evidence blobs; stale or mismatched reports fail closed | Requires preserving current T2/T3 behavior |
+| H4 Production actor/auth boundary | todo | `APP_ENV=production` cannot rely on the in-memory demo actor directory as an authority; unauthenticated or unmapped actors fail closed | Keep local/test ergonomics intact |
+| H5 Deployment readiness docs and CI matrix | todo | README/CI document SQLite fast path, PostgreSQL validation path, required env vars, and migration dry-run/up/down expectations | Do after H2 defines commands |
+
+### Post-Phase-6 Increment Notes
+
+- Backlog created from Phase 6 residual production risks: real secret manager boundary, live PostgreSQL/RLS verification, eval evidence attestation, production auth boundary, and deployment readiness documentation.
+
 ## Working Rules
 
 - One green increment equals one commit.
