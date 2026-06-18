@@ -255,6 +255,8 @@
 - Offline eval now reports 14 cases, including P6.6 T2 no-gate denial, T2 bounded auto-apply through real Action runtime, and T3 disabled audit evidence.
 - Independent review High #1 RED tests added: latest failed/revoked gate for the same tenant/tier/scope must override older passed gates and deny before RAG/action preview.
 - Review High #1 fixed: agent gate lookup now uses the latest non-expired gate per tenant/tier/scope, and only latest `passed` gates satisfy T2/T3 audit checks.
+- Independent review High #2 RED tests added: self-attested unknown thresholds must be rejected, and submitted low thresholds must not lower service minimums.
+- Review High #2 fixed: autonomy gate recording now enforces service-owned minimum thresholds, rejects unknown self-attested thresholds, validates finite 0..1 scores, and persists effective thresholds.
 
 ## Working Rules
 

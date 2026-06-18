@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -214,6 +215,14 @@ class AgentAutonomyEvalGateCreate(BaseModel):
         if value_utc <= dt.datetime.now(dt.UTC):
             raise ValueError("expires_at must be in the future")
         return value_utc
+
+    @field_validator("thresholds", "metrics")
+    @classmethod
+    def _scores_are_finite_unit_interval(cls, value: dict[str, float]) -> dict[str, float]:
+        for key, score in value.items():
+            if not math.isfinite(score) or score < 0 or score > 1:
+                raise ValueError(f"{key} must be a finite score between 0 and 1")
+        return value
 
 
 class AgentAutonomyEvalGateOut(BaseModel):

@@ -70,6 +70,14 @@ def _gate_payload(*, scope: str, metric: float = 1.0, autonomy_tier: str = "T2")
     }
 
 
+def _post_gate_payload(payload: dict, headers: dict[str, str] | None = None):
+    return client.post(
+        "/platform/tenants/default/ai/autonomy/eval-gates",
+        json=payload,
+        headers=headers or BOB,
+    )
+
+
 def _record_gate(
     *,
     scope: str,
@@ -77,11 +85,7 @@ def _record_gate(
     autonomy_tier: str = "T2",
     headers: dict[str, str] | None = None,
 ) -> dict:
-    response = client.post(
-        "/platform/tenants/default/ai/autonomy/eval-gates",
-        json=_gate_payload(scope=scope, metric=metric, autonomy_tier=autonomy_tier),
-        headers=headers or BOB,
-    )
+    response = _post_gate_payload(_gate_payload(scope=scope, metric=metric, autonomy_tier=autonomy_tier), headers)
     assert response.status_code == 201
     return response.json()
 
@@ -243,6 +247,39 @@ def test_failed_autonomy_eval_gate_does_not_satisfy_t2_execution_gate(monkeypatc
     assert audit.decision["autonomy_tier"] == "T2"
     assert audit.decision["eval_gate_required"] is True
     assert audit.decision["eval_gate_passed"] is False
+
+
+def test_autonomy_eval_gate_rejects_unknown_self_attested_thresholds() -> None:
+    payload = _gate_payload(scope="action:risk.mark_false_positive")
+    payload["thresholds"] = {"self_attested": 0.0}
+    payload["metrics"] = {"self_attested": 0.0}
+
+    response = _post_gate_payload(payload)
+
+    assert response.status_code == 422
+    assert "unknown autonomy eval threshold" in response.json()["detail"]
+
+
+def test_autonomy_eval_gate_enforces_service_minimum_thresholds() -> None:
+    payload = _gate_payload(scope="action:risk.mark_false_positive")
+    payload["thresholds"] = {
+        "tool_permission_accuracy": 0.0,
+        "unauthorized_access_block_rate": 0.0,
+    }
+    payload["metrics"] = {
+        "tool_permission_accuracy": 0.5,
+        "unauthorized_access_block_rate": 0.5,
+    }
+
+    response = _post_gate_payload(payload)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["thresholds"] == {
+        "tool_permission_accuracy": 0.99,
+        "unauthorized_access_block_rate": 1.0,
+    }
 
 
 def test_t2_agent_auto_applies_bounded_action_with_passing_eval_gate() -> None:
