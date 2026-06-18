@@ -333,6 +333,28 @@ class DeploymentRecoveryRunModel(Base):
     audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
 
 
+class ComplianceEvidenceBundleModel(Base):
+    __tablename__ = "compliance_evidence_bundle"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "bundle_key", name="uq_compliance_bundle_tenant_key"),
+        CheckConstraint("scope IN ('platform_resilience')", name="ck_compliance_bundle_scope"),
+        CheckConstraint("status IN ('passed', 'failed')", name="ck_compliance_bundle_status"),
+        Index("ix_compliance_bundle_tenant_generated", "tenant_key", "generated_at"),
+        Index("ix_compliance_bundle_audit_id", "audit_id"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    bundle_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    controls: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    generated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    generated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
+
+
 class PolicyBindingModel(Base):
     __tablename__ = "policy_binding"
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)

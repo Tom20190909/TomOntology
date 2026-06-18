@@ -187,6 +187,11 @@ class DeploymentRecoveryRunCreate(BaseModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
 
+class ComplianceEvidenceBundleCreate(BaseModel):
+    bundle_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    scope: Literal["platform_resilience"]
+
+
 # ------------------------------------------------------------------ raw landing
 class RawBatchCreate(BaseModel):
     batch_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")

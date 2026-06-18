@@ -12,7 +12,7 @@ from app.ai.agent import invoke_agent
 from app.ai.rag import audit_rag_search, search_contexts
 from app.api.deps import current_actor
 from app.core import action_runtime, objectset, policy
-from app.core.audit import write_audit
+from app.core.audit import verify_audit_chain, write_audit
 from app.core.objectset import _materialize, _property_classifications, _visible_derived_security, _visible_links_of
 from app.core.provenance import (
     explain_derived_property,
@@ -31,6 +31,7 @@ from app.models import (
     AlertEventModel,
     ApprovalRequestModel,
     AuditLogModel,
+    ComplianceEvidenceBundleModel,
     DeploymentHealthEvidenceModel,
     DeploymentRecoveryPlanModel,
     DeploymentRecoveryRunModel,
@@ -61,6 +62,7 @@ from app.schemas import (
     AgentInvokeRequest,
     AgentToolListOut,
     AgentToolOut,
+    ComplianceEvidenceBundleCreate,
     DeploymentRecoveryPlanCreate,
     DeploymentRecoveryRunCreate,
     DeploymentSiteCreate,
@@ -254,6 +256,85 @@ def _recovery_plan_out(
         "updated_at": plan.updated_at.isoformat(),
         "latest_run": _recovery_run_out(latest_run),
         "audit_id": audit_id if audit_id is not None else (latest_run.audit_id if latest_run is not None else None),
+    }
+
+
+def _require_compliance_auditor(actor: Actor) -> None:
+    if not policy.can_read_audit_logs(actor):
+        raise HTTPException(403, "compliance evidence requires audit role")
+
+
+def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any]:
+    sites = (
+        db.execute(
+            select(DeploymentSiteModel)
+            .where(DeploymentSiteModel.tenant_key == tenant_key)
+            .order_by(DeploymentSiteModel.site_key)
+        )
+        .scalars()
+        .all()
+    )
+    site_failures: list[str] = []
+    missing_health: list[str] = []
+    for site in sites:
+        health = _latest_deployment_health(db, site.id)
+        if health is None:
+            missing_health.append(site.site_key)
+        elif not health.rpo_met or not health.rto_met:
+            site_failures.append(site.site_key)
+
+    plans = (
+        db.execute(
+            select(DeploymentRecoveryPlanModel)
+            .where(
+                DeploymentRecoveryPlanModel.tenant_key == tenant_key,
+                DeploymentRecoveryPlanModel.status == "active",
+            )
+            .order_by(DeploymentRecoveryPlanModel.plan_key)
+        )
+        .scalars()
+        .all()
+    )
+    missing_runs: list[str] = []
+    failing_runs: list[str] = []
+    for plan in plans:
+        run = _latest_recovery_run(db, plan.id)
+        if run is None:
+            missing_runs.append(plan.plan_key)
+        elif run.status != "passed" or not run.rpo_met or not run.rto_met:
+            failing_runs.append(plan.plan_key)
+
+    return {
+        "audit_chain": {
+            "passed": verify_audit_chain(db),
+        },
+        "deployment_sites": {
+            "passed": bool(sites) and not missing_health and not site_failures,
+            "checked": len(sites),
+            "missing_health_site_keys": missing_health,
+            "failing_site_keys": site_failures,
+        },
+        "disaster_recovery": {
+            "passed": bool(plans) and not missing_runs and not failing_runs,
+            "checked": len(plans),
+            "missing_run_plan_keys": missing_runs,
+            "failing_plan_keys": failing_runs,
+        },
+    }
+
+
+def _compliance_bundle_out(bundle: ComplianceEvidenceBundleModel) -> dict[str, Any]:
+    return {
+        "id": bundle.id,
+        "tenant_key": bundle.tenant_key,
+        "bundle_key": bundle.bundle_key,
+        "scope": bundle.scope,
+        "status": bundle.status,
+        "controls": bundle.controls,
+        "evidence": bundle.evidence,
+        "generated_by": bundle.generated_by,
+        "generated_at": bundle.generated_at.isoformat(),
+        "audit_id": bundle.audit_id,
     }
 
 
@@ -591,6 +672,66 @@ def record_recovery_run(
     db.refresh(plan)
     db.refresh(run)
     return _recovery_plan_out(plan, run, audit.id)
+
+
+@router.post("/platform/tenants/{tenant_key}/compliance/evidence-bundles", status_code=status.HTTP_201_CREATED)
+def generate_compliance_evidence_bundle(
+    tenant_key: str,
+    payload: ComplianceEvidenceBundleCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    _require_compliance_auditor(actor)
+    existing = db.execute(
+        select(ComplianceEvidenceBundleModel).where(
+            ComplianceEvidenceBundleModel.tenant_key == tenant_key,
+            ComplianceEvidenceBundleModel.bundle_key == payload.bundle_key,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(409, "compliance evidence bundle already exists")
+
+    controls = _platform_resilience_controls(db, tenant_key)
+    passed = all(bool(control.get("passed")) for control in controls.values())
+    status_value = "passed" if passed else "failed"
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="platform.compliance.evidence_bundle",
+        purpose="compliance_attestation",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "bundle_key": payload.bundle_key,
+            "scope": payload.scope,
+            "status": status_value,
+        },
+        edits=[
+            {
+                "op": "generate_compliance_evidence_bundle",
+                "tenant_key": tenant_key,
+                "bundle_key": payload.bundle_key,
+                "scope": payload.scope,
+            }
+        ],
+        simulation={"controls": controls},
+        status=status_value,
+    )
+    bundle = ComplianceEvidenceBundleModel(
+        tenant_key=tenant_key,
+        bundle_key=payload.bundle_key,
+        scope=payload.scope,
+        status=status_value,
+        controls=controls,
+        evidence={"control_count": len(controls)},
+        generated_by=actor.id,
+        audit_id=audit.id,
+    )
+    db.add(bundle)
+    db.commit()
+    db.refresh(bundle)
+    return _compliance_bundle_out(bundle)
 
 
 def _installed_package_or_404(db: Session, tenant_key: str, package_name: str, actor: Actor) -> OntologyPackageModel:

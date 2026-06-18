@@ -39,6 +39,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "deployment_health_evidence",
         "deployment_recovery_plan",
         "deployment_recovery_run",
+        "compliance_evidence_bundle",
         "object_type",
         "property_type",
         "link_type",
@@ -87,6 +88,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert {"primary_site_id", "recovery_site_id", "rpo_seconds", "rto_seconds"} <= recovery_plan_columns
     recovery_run_columns = {column["name"] for column in inspector.get_columns("deployment_recovery_run")}
     assert {"backup_lag_seconds", "restore_duration_seconds", "rpo_met", "rto_met", "audit_id"} <= recovery_run_columns
+    compliance_bundle_columns = {column["name"] for column in inspector.get_columns("compliance_evidence_bundle")}
+    assert {"tenant_key", "bundle_key", "scope", "status", "controls", "audit_id"} <= compliance_bundle_columns
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "tenant_key" in object_projection_columns
@@ -400,6 +403,9 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE deployment_recovery_run" in rendered
     assert "REVOKE UPDATE, DELETE ON deployment_recovery_run FROM PUBLIC" in rendered
     assert "CREATE TRIGGER deployment_recovery_run_no_update_delete" in rendered
+    assert "CREATE TABLE compliance_evidence_bundle" in rendered
+    assert "REVOKE UPDATE, DELETE ON compliance_evidence_bundle FROM PUBLIC" in rendered
+    assert "CREATE TRIGGER compliance_evidence_bundle_no_update_delete" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

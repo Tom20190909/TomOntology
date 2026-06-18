@@ -1,7 +1,7 @@
 import uuid
 
 from app.db import SessionLocal
-from app.models import AuditLogModel
+from app.models import AuditLogModel, TenantMembershipModel, TenantModel
 from tests.test_smoke import ALICE, BOB, client
 
 
@@ -9,11 +9,32 @@ def _site_key(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def _register_site(prefix: str, role: str, rpo_seconds: int = 300, rto_seconds: int = 900) -> str:
+def _tenant_headers(actor_id: str, tenant_key: str) -> dict[str, str]:
+    return {"X-Actor-Id": actor_id, "X-Tenant-Id": tenant_key}
+
+
+def _ensure_tenant(tenant_key: str) -> None:
+    with SessionLocal() as db:
+        if db.get(TenantModel, tenant_key) is None:
+            db.add(TenantModel(key=tenant_key, display_name=tenant_key))
+        for actor_id, roles in {"bob": ["security-admin", "admin"], "carol": ["auditor"]}.items():
+            if db.get(TenantMembershipModel, {"tenant_key": tenant_key, "actor_id": actor_id}) is None:
+                db.add(TenantMembershipModel(tenant_key=tenant_key, actor_id=actor_id, roles=roles))
+        db.commit()
+
+
+def _register_site(
+    prefix: str,
+    role: str,
+    rpo_seconds: int = 300,
+    rto_seconds: int = 900,
+    tenant_key: str = "default",
+    headers: dict[str, str] | None = None,
+) -> str:
     site_key = _site_key(prefix)
     response = client.post(
-        "/platform/tenants/default/deployment-sites",
-        headers=BOB,
+        f"/platform/tenants/{tenant_key}/deployment-sites",
+        headers=headers or BOB,
         json={
             "site_key": site_key,
             "display_name": site_key,
@@ -203,3 +224,70 @@ def test_dr_plan_rejects_cross_or_unknown_sites() -> None:
     )
 
     assert response.status_code == 404
+
+
+def test_compliance_bundle_records_platform_resilience_controls_for_auditor() -> None:
+    tenant_key = _site_key("p6-5-compliance")
+    _ensure_tenant(tenant_key)
+    admin = _tenant_headers("bob", tenant_key)
+    auditor = _tenant_headers("carol", tenant_key)
+    primary_site = _register_site("p6-5-compliance-primary", "primary", tenant_key=tenant_key, headers=admin)
+    recovery_site = _register_site("p6-5-compliance-secondary", "secondary", tenant_key=tenant_key, headers=admin)
+    plan_key = _site_key("p6-5-compliance-plan")
+    plan = client.post(
+        f"/platform/tenants/{tenant_key}/dr-plans",
+        headers=admin,
+        json={
+            "plan_key": plan_key,
+            "display_name": "Compliance DR",
+            "primary_site_key": primary_site,
+            "recovery_site_key": recovery_site,
+            "rpo_seconds": 300,
+            "rto_seconds": 900,
+            "runbook": {"steps": ["restore", "verify"]},
+        },
+    )
+    run = client.post(
+        f"/platform/tenants/{tenant_key}/dr-plans/{plan_key}/runs",
+        headers=admin,
+        json={
+            "status": "passed",
+            "backup_lag_seconds": 120,
+            "restore_duration_seconds": 600,
+            "evidence": {"drill": "quarterly"},
+        },
+    )
+
+    bundle = client.post(
+        f"/platform/tenants/{tenant_key}/compliance/evidence-bundles",
+        headers=auditor,
+        json={"bundle_key": _site_key("soc2-q2"), "scope": "platform_resilience"},
+    )
+    denied = client.post(
+        f"/platform/tenants/{tenant_key}/compliance/evidence-bundles",
+        headers={"X-Actor-Id": "alice", "X-Tenant-Id": tenant_key},
+        json={"bundle_key": _site_key("soc2-denied"), "scope": "platform_resilience"},
+    )
+
+    assert plan.status_code == 201
+    assert run.status_code == 201
+    assert bundle.status_code == 201
+    assert denied.status_code == 403
+    body = bundle.json()
+    assert body["tenant_key"] == tenant_key
+    assert body["scope"] == "platform_resilience"
+    assert body["status"] == "passed"
+    controls = body["controls"]
+    assert controls["audit_chain"]["passed"] is True
+    assert controls["deployment_sites"]["passed"] is True
+    assert controls["deployment_sites"]["checked"] == 2
+    assert controls["disaster_recovery"]["passed"] is True
+    assert controls["disaster_recovery"]["checked"] == 1
+
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+
+    assert audit is not None
+    assert audit.action_key == "platform.compliance.evidence_bundle"
+    assert audit.status == "passed"
+    assert audit.edits[0]["op"] == "generate_compliance_evidence_bundle"
