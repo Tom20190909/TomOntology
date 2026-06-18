@@ -4,6 +4,7 @@ import uuid
 from app.db import SessionLocal
 from app.models import (
     AuditLogModel,
+    ComplianceEvidenceBundleModel,
     DeploymentHealthEvidenceModel,
     DeploymentRecoveryRunModel,
     TenantMembershipModel,
@@ -95,12 +96,18 @@ def test_deployment_site_registration_records_health_evidence_and_audit() -> Non
 
     with SessionLocal() as db:
         audit = db.get(AuditLogModel, body["audit_id"])
+        health = (
+            db.query(DeploymentHealthEvidenceModel)
+            .filter(DeploymentHealthEvidenceModel.audit_id == body["audit_id"])
+            .one()
+        )
 
     assert audit is not None
     assert audit.action_key == "platform.deployment_site.register"
     assert audit.status == "recorded"
     assert audit.decision["tenant_key"] == "default"
     assert audit.decision["site_key"] == site_key
+    assert audit.simulation["health"]["evidence_hash"] == health.evidence_hash
     assert audit.edits[0]["op"] == "register_deployment_site"
 
 
@@ -288,12 +295,18 @@ def test_dr_plan_records_backup_restore_run_evidence_and_audit() -> None:
 
     with SessionLocal() as db:
         audit = db.get(AuditLogModel, run_body["audit_id"])
+        run_row = (
+            db.query(DeploymentRecoveryRunModel)
+            .filter(DeploymentRecoveryRunModel.audit_id == run_body["audit_id"])
+            .one()
+        )
 
     assert audit is not None
     assert audit.action_key == "platform.dr_run.record"
     assert audit.status == "recorded"
     assert audit.decision["rpo_met"] is True
     assert audit.decision["rto_met"] is True
+    assert audit.simulation["run"]["evidence_hash"] == run_row.evidence_hash
     assert audit.edits[0]["op"] == "record_dr_run"
 
 
@@ -398,10 +411,16 @@ def test_compliance_bundle_records_platform_resilience_controls_for_auditor() ->
 
     with SessionLocal() as db:
         audit = db.get(AuditLogModel, body["audit_id"])
+        bundle_row = (
+            db.query(ComplianceEvidenceBundleModel)
+            .filter(ComplianceEvidenceBundleModel.audit_id == body["audit_id"])
+            .one()
+        )
 
     assert audit is not None
     assert audit.action_key == "platform.compliance.evidence_bundle"
     assert audit.status == "passed"
+    assert audit.simulation["controls_hash"] == bundle_row.evidence_hash
     assert audit.edits[0]["op"] == "generate_compliance_evidence_bundle"
 
 

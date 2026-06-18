@@ -229,6 +229,7 @@
 - Independent review P1 database hardening added tenant-consistent composite foreign keys and PostgreSQL RLS policies for P6.5 deployment, DR, and compliance evidence tables.
 - Independent review P1 health-status hardening now requires latest deployment health evidence to be `healthy`; degraded/unreachable/planned/draining sites fail compliance attestation.
 - Independent review P2 fixes restricted resilience topology/DR reads to admin/auditor roles and added an auditable append-only deployment health evidence refresh endpoint.
+- Independent review P2 evidence binding now stores stable evidence hashes on health, DR run, and compliance bundle rows and mirrors those hashes into immutable audit simulations.
 
 ## Working Rules
 

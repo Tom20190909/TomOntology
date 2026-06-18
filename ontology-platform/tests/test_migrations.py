@@ -83,13 +83,22 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     deployment_site_columns = {column["name"] for column in inspector.get_columns("deployment_site")}
     assert {"tenant_key", "site_key", "region", "role", "rpo_seconds", "rto_seconds"} <= deployment_site_columns
     health_evidence_columns = {column["name"] for column in inspector.get_columns("deployment_health_evidence")}
-    assert {"site_id", "rpo_met", "rto_met", "audit_id"} <= health_evidence_columns
+    assert {"site_id", "rpo_met", "rto_met", "audit_id", "evidence_hash"} <= health_evidence_columns
     recovery_plan_columns = {column["name"] for column in inspector.get_columns("deployment_recovery_plan")}
     assert {"primary_site_id", "recovery_site_id", "rpo_seconds", "rto_seconds"} <= recovery_plan_columns
     recovery_run_columns = {column["name"] for column in inspector.get_columns("deployment_recovery_run")}
-    assert {"backup_lag_seconds", "restore_duration_seconds", "rpo_met", "rto_met", "audit_id"} <= recovery_run_columns
+    assert {
+        "backup_lag_seconds",
+        "restore_duration_seconds",
+        "rpo_met",
+        "rto_met",
+        "audit_id",
+        "evidence_hash",
+    } <= recovery_run_columns
     compliance_bundle_columns = {column["name"] for column in inspector.get_columns("compliance_evidence_bundle")}
-    assert {"tenant_key", "bundle_key", "scope", "status", "controls", "audit_id"} <= compliance_bundle_columns
+    assert {"tenant_key", "bundle_key", "scope", "status", "controls", "audit_id", "evidence_hash"} <= (
+        compliance_bundle_columns
+    )
     deployment_site_constraints = {
         constraint["name"] for constraint in inspector.get_unique_constraints("deployment_site")
     }
@@ -445,6 +454,9 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE POLICY compliance_evidence_bundle_tenant_isolation" in rendered
     assert "fk_deployment_health_site_tenant" in rendered
     assert "fk_recovery_run_plan_tenant" in rendered
+    assert "ALTER TABLE deployment_health_evidence ADD COLUMN evidence_hash" in rendered
+    assert "ALTER TABLE deployment_recovery_run ADD COLUMN evidence_hash" in rendered
+    assert "ALTER TABLE compliance_evidence_bundle ADD COLUMN evidence_hash" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

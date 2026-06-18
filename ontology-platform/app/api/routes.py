@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol, cast
 
@@ -104,6 +106,11 @@ class WorkbenchGraphLink:
     to_rid: str
 
 
+def _stable_hash(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 @router.get("/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -153,6 +160,7 @@ def _deployment_health_out(health: DeploymentHealthEvidenceModel | None) -> dict
         "rpo_met": health.rpo_met,
         "rto_met": health.rto_met,
         "evidence": health.evidence,
+        "evidence_hash": health.evidence_hash,
         "recorded_by": health.recorded_by,
         "audit_id": health.audit_id,
     }
@@ -237,6 +245,7 @@ def _recovery_run_out(run: DeploymentRecoveryRunModel | None) -> dict[str, Any] 
         "rpo_met": run.rpo_met,
         "rto_met": run.rto_met,
         "evidence": run.evidence,
+        "evidence_hash": run.evidence_hash,
         "recorded_by": run.recorded_by,
         "recorded_at": run.recorded_at.isoformat(),
         "audit_id": run.audit_id,
@@ -362,6 +371,7 @@ def _compliance_bundle_out(bundle: ComplianceEvidenceBundleModel) -> dict[str, A
         "status": bundle.status,
         "controls": bundle.controls,
         "evidence": bundle.evidence,
+        "evidence_hash": bundle.evidence_hash,
         "generated_by": bundle.generated_by,
         "generated_at": bundle.generated_at.isoformat(),
         "audit_id": bundle.audit_id,
@@ -469,7 +479,7 @@ def register_deployment_site(
         payload.last_restore_duration_seconds is not None
         and payload.last_restore_duration_seconds <= payload.rto_seconds
     )
-    health_summary = {
+    health_summary: dict[str, Any] = {
         "status": payload.status,
         "replication_lag_seconds": payload.replication_lag_seconds,
         "last_restore_duration_seconds": payload.last_restore_duration_seconds,
@@ -478,6 +488,15 @@ def register_deployment_site(
         "rpo_met": rpo_met,
         "rto_met": rto_met,
     }
+    evidence_hash = _stable_hash(
+        {
+            "tenant_key": tenant_key,
+            "site_key": payload.site_key,
+            "health": health_summary,
+            "evidence": payload.evidence,
+        }
+    )
+    health_summary["evidence_hash"] = evidence_hash
     audit = write_audit(
         db,
         actor=actor.id,
@@ -514,6 +533,7 @@ def register_deployment_site(
         rpo_met=rpo_met,
         rto_met=rto_met,
         evidence=payload.evidence,
+        evidence_hash=evidence_hash,
         recorded_by=actor.id,
         audit_id=audit.id,
     )
@@ -542,7 +562,7 @@ def record_deployment_site_health(
     rto_met = (
         payload.last_restore_duration_seconds is not None and payload.last_restore_duration_seconds <= site.rto_seconds
     )
-    health_summary = {
+    health_summary: dict[str, Any] = {
         "status": payload.status,
         "replication_lag_seconds": payload.replication_lag_seconds,
         "last_restore_duration_seconds": payload.last_restore_duration_seconds,
@@ -551,6 +571,15 @@ def record_deployment_site_health(
         "rpo_met": rpo_met,
         "rto_met": rto_met,
     }
+    evidence_hash = _stable_hash(
+        {
+            "tenant_key": tenant_key,
+            "site_key": site.site_key,
+            "health": health_summary,
+            "evidence": payload.evidence,
+        }
+    )
+    health_summary["evidence_hash"] = evidence_hash
     audit = write_audit(
         db,
         actor=actor.id,
@@ -588,6 +617,7 @@ def record_deployment_site_health(
         rpo_met=rpo_met,
         rto_met=rto_met,
         evidence=payload.evidence,
+        evidence_hash=evidence_hash,
         recorded_by=actor.id,
         audit_id=audit.id,
     )
@@ -730,7 +760,7 @@ def record_recovery_run(
     plan = _recovery_plan_or_404(db, tenant_key, plan_key)
     rpo_met = payload.backup_lag_seconds <= plan.rpo_seconds
     rto_met = payload.restore_duration_seconds <= plan.rto_seconds
-    run_summary = {
+    run_summary: dict[str, Any] = {
         "status": payload.status,
         "backup_lag_seconds": payload.backup_lag_seconds,
         "restore_duration_seconds": payload.restore_duration_seconds,
@@ -739,6 +769,15 @@ def record_recovery_run(
         "rpo_met": rpo_met,
         "rto_met": rto_met,
     }
+    evidence_hash = _stable_hash(
+        {
+            "tenant_key": tenant_key,
+            "plan_key": plan.plan_key,
+            "run": run_summary,
+            "evidence": payload.evidence,
+        }
+    )
+    run_summary["evidence_hash"] = evidence_hash
     audit = write_audit(
         db,
         actor=actor.id,
@@ -774,6 +813,7 @@ def record_recovery_run(
         rpo_met=rpo_met,
         rto_met=rto_met,
         evidence=payload.evidence,
+        evidence_hash=evidence_hash,
         recorded_by=actor.id,
         audit_id=audit.id,
     )
@@ -805,6 +845,14 @@ def generate_compliance_evidence_bundle(
     controls = _platform_resilience_controls(db, tenant_key)
     passed = all(bool(control.get("passed")) for control in controls.values())
     status_value = "passed" if passed else "failed"
+    controls_hash = _stable_hash(
+        {
+            "tenant_key": tenant_key,
+            "bundle_key": payload.bundle_key,
+            "scope": payload.scope,
+            "controls": controls,
+        }
+    )
     audit = write_audit(
         db,
         actor=actor.id,
@@ -825,7 +873,7 @@ def generate_compliance_evidence_bundle(
                 "scope": payload.scope,
             }
         ],
-        simulation={"controls": controls},
+        simulation={"controls": controls, "controls_hash": controls_hash},
         status=status_value,
     )
     bundle = ComplianceEvidenceBundleModel(
@@ -834,7 +882,8 @@ def generate_compliance_evidence_bundle(
         scope=payload.scope,
         status=status_value,
         controls=controls,
-        evidence={"control_count": len(controls)},
+        evidence={"control_count": len(controls), "controls_hash": controls_hash},
+        evidence_hash=controls_hash,
         generated_by=actor.id,
         audit_id=audit.id,
     )

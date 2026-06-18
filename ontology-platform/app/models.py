@@ -279,6 +279,7 @@ class DeploymentHealthEvidenceModel(Base):
     rpo_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
     rto_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
     evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
 
@@ -350,6 +351,7 @@ class DeploymentRecoveryRunModel(Base):
     rpo_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
     rto_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
     evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
@@ -372,6 +374,7 @@ class ComplianceEvidenceBundleModel(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     controls: Mapped[dict] = mapped_column(JSON, default=dict)
     evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     generated_by: Mapped[str] = mapped_column(String(128), nullable=False)
     generated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
