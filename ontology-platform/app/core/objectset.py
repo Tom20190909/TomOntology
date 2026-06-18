@@ -8,6 +8,7 @@ of evaluation —权限内生, not an application-layer afterthought.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from sqlalchemy import String, cast, func, or_, select
@@ -21,6 +22,7 @@ from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
 
 ObjectSetItem = dict[str, Any]
 GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS = 300.0
+GRAPH_TRAVERSAL_LATENCY_SLO_MS = 1000.0
 
 
 def _property_classifications(db: Session, object_type: str) -> dict[str, str]:
@@ -340,12 +342,29 @@ def _apply_traverse(
     db: Session, items: list[ObjectSetItem], args: dict, actor: Actor
 ) -> tuple[list[ObjectSetItem], dict[str, Any]]:
     """searchAround / pivotTo: follow a link to a new set of objects (deduped)."""
+    started = time.perf_counter()
     link_type = args.get("linkType")
     if not isinstance(link_type, str):
-        return [], _traversal_plan("invalid", "", len(items), 0, 0, _graph_projection_lag_seconds(db))
+        return [], _traversal_plan(
+            "invalid",
+            "",
+            len(items),
+            0,
+            0,
+            _graph_projection_lag_seconds(db),
+            _elapsed_ms(started),
+        )
     input_rids = [str(item["rid"]) for item in items]
     if not input_rids:
-        return [], _traversal_plan("graph_link_projection", link_type, 0, 0, 0, _graph_projection_lag_seconds(db))
+        return [], _traversal_plan(
+            "graph_link_projection",
+            link_type,
+            0,
+            0,
+            0,
+            _graph_projection_lag_seconds(db),
+            _elapsed_ms(started),
+        )
     projection_lag_seconds = _graph_projection_lag_seconds(db)
     if projection_lag_seconds > GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS:
         return [], _traversal_plan(
@@ -355,6 +374,7 @@ def _apply_traverse(
             0,
             0,
             projection_lag_seconds,
+            _elapsed_ms(started),
             blocked=True,
             block_reason="projection_lag_exceeded",
         )
@@ -368,6 +388,7 @@ def _apply_traverse(
             0,
             0,
             projection_lag_seconds,
+            _elapsed_ms(started),
         )
     visibility_filter: Any = visibility_clause
     rows = (
@@ -414,6 +435,7 @@ def _apply_traverse(
         len(rows),
         len(result),
         projection_lag_seconds,
+        _elapsed_ms(started),
     )
 
 
@@ -431,6 +453,7 @@ def _traversal_plan(
     edge_count: int,
     visible_count: int,
     projection_lag_seconds: float,
+    traversal_latency_ms: float,
     blocked: bool = False,
     block_reason: str | None = None,
 ) -> dict[str, Any]:
@@ -442,11 +465,18 @@ def _traversal_plan(
         "visible_count": visible_count,
         "projection_lag_seconds": projection_lag_seconds,
         "projection_lag_limit_seconds": GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS,
+        "traversal_latency_ms": traversal_latency_ms,
+        "latency_slo_ms": GRAPH_TRAVERSAL_LATENCY_SLO_MS,
+        "latency_slo_met": traversal_latency_ms <= GRAPH_TRAVERSAL_LATENCY_SLO_MS,
         "blocked": blocked,
     }
     if block_reason is not None:
         plan["block_reason"] = block_reason
     return plan
+
+
+def _elapsed_ms(started: float) -> float:
+    return round(max(0.0, (time.perf_counter() - started) * 1000.0), 3)
 
 
 def _visible_stored_properties(

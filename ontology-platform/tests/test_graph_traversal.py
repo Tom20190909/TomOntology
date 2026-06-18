@@ -93,6 +93,9 @@ def test_objectset_traversal_uses_graph_projection_with_plan_evidence(monkeypatc
     assert traversal["source"] == "graph_link_projection"
     assert traversal["link_type"] == "accessedAsset"
     assert traversal["projection_lag_seconds"] >= 0
+    assert traversal["traversal_latency_ms"] >= 0
+    assert traversal["latency_slo_ms"] > 0
+    assert traversal["latency_slo_met"] is True
     assert traversal["input_count"] == 1
     assert traversal["edge_count"] >= 1
     assert traversal["visible_count"] >= 1
@@ -135,3 +138,4 @@ def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate
     assert traversal["block_reason"] == "projection_lag_exceeded"
     assert traversal["projection_lag_seconds"] == 9999.0
     assert traversal["projection_lag_limit_seconds"] > 0
+    assert traversal["traversal_latency_ms"] >= 0
