@@ -635,6 +635,8 @@ class GraphLinkProjectionModel(Base):
             "link_type",
             "deleted",
         ),
+        Index("ix_graph_link_projection_tenant_from_deleted", "tenant_key", "from_rid", "deleted"),
+        Index("ix_graph_link_projection_tenant_to_deleted", "tenant_key", "to_rid", "deleted"),
     )
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)

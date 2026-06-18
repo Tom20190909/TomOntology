@@ -208,6 +208,7 @@
 - Independent review High fixes: traversal freshness now fails closed on missing/stale graph checkpoints with pending link/unlink outbox detection, and seed graph backfill is limited to fixed seed links without advancing existing checkpoints.
 - Independent review fanout fix: traversal now fails closed on fanout limit exceed instead of returning partial relationship results.
 - Object output links and derived risk graph reads now use `graph_link_projection`; rule worker catches graph projection up before evaluating access-risk rules.
+- Independent review index fix: Workbench outgoing/incoming relationship scans now have tenant/from/deleted and tenant/to/deleted projection indexes in addition to typed traversal indexes.
 
 ## Working Rules
 
