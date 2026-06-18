@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from typing import Any, Literal
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import URL, create_engine, text
+
+from app.config import settings
+from app.secrets import EnvJsonSecretResolver
 
 _CREDENTIAL_PARAM_PATTERN = re.compile(r"(?:^|[;&])(?:user|username|password|passwd)=", re.IGNORECASE)
 _SIDE_EFFECT_QUERY_PATTERN = re.compile(
@@ -105,23 +107,9 @@ def pull_jdbc_source(source_key: str, config: dict[str, Any]) -> JdbcPullResult:
 
 
 def _resolve_auth(auth_ref: str) -> dict[str, str]:
-    raw = os.environ.get("JDBC_AUTH_SECRETS_JSON")
-    if not raw:
-        raise NotImplementedError("jdbc secret resolver is not configured")
-    try:
-        registry = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("JDBC_AUTH_SECRETS_JSON must be valid JSON") from exc
-    if not isinstance(registry, dict):
-        raise ValueError("JDBC_AUTH_SECRETS_JSON must be an object")
-    secret = registry.get(auth_ref)
-    if not isinstance(secret, dict):
-        raise PermissionError("jdbc auth_ref was not resolved")
-    username = secret.get("username")
-    password = secret.get("password")
-    if not isinstance(username, str) or not isinstance(password, str):
-        raise ValueError("jdbc secret must include username and password")
-    return {"username": username, "password": password}
+    if settings.app_env == "production":
+        raise NotImplementedError("production jdbc secret resolver is not configured")
+    return EnvJsonSecretResolver().resolve_auth(auth_ref)
 
 
 def _sqlalchemy_url(parsed, auth: dict[str, str]) -> URL:

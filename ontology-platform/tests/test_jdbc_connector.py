@@ -206,3 +206,42 @@ def test_jdbc_pull_without_secret_resolver_does_not_land_rows(monkeypatch) -> No
         assert len(db.execute(select(RawRowModel.id)).all()) == raw_row_count_before_pull
         assert len(db.execute(select(EditLogModel.id)).all()) == edit_count_before_pull
         assert len(db.execute(select(OutboxModel.id)).all()) == outbox_count_before_pull
+
+
+def test_jdbc_env_json_secret_resolver_is_disabled_in_production(monkeypatch) -> None:
+    source_key = "hr.jdbc.production.noenv"
+
+    def fail_if_engine_is_opened(_url):
+        raise AssertionError("production must fail before opening a JDBC connection with env JSON secrets")
+
+    monkeypatch.setattr("app.ingest.jdbc_connector.create_engine", fail_if_engine_is_opened)
+    monkeypatch.setattr("app.ingest.jdbc_connector.settings.app_env", "production")
+    monkeypatch.setenv(
+        "JDBC_AUTH_SECRETS_JSON",
+        json.dumps({"vault://jdbc/hr-readonly": {"username": "hr_reader", "password": "secret-password"}}),
+    )
+    created = client.post(
+        "/sources",
+        json={
+            "key": source_key,
+            "kind": "jdbc",
+            "display_name": "HR JDBC Production No Env",
+            "config": VALID_JDBC_CONFIG,
+        },
+        headers=BOB,
+    )
+    assert created.status_code == 201
+    with SessionLocal() as db:
+        outbox_count_before_pull = len(db.execute(select(OutboxModel.id)).all())
+        edit_count_before_pull = len(db.execute(select(EditLogModel.id)).all())
+        raw_row_count_before_pull = len(db.execute(select(RawRowModel.id)).all())
+
+    response = client.post(f"/sources/{source_key}/pull", headers=BOB)
+
+    assert response.status_code == 501
+    assert response.json()["detail"] == "production jdbc secret resolver is not configured"
+    with SessionLocal() as db:
+        assert db.execute(select(RawBatchModel).where(RawBatchModel.source_key == source_key)).first() is None
+        assert len(db.execute(select(RawRowModel.id)).all()) == raw_row_count_before_pull
+        assert len(db.execute(select(EditLogModel.id)).all()) == edit_count_before_pull
+        assert len(db.execute(select(OutboxModel.id)).all()) == outbox_count_before_pull
