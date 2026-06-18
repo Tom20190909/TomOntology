@@ -1,4 +1,4 @@
-.PHONY: check alembic-dry-run
+.PHONY: check alembic-dry-run postgres-check
 
 VENV ?= .venv
 CHECK_VENV ?= .venv-check
@@ -17,3 +17,6 @@ check:
 
 alembic-dry-run:
 	alembic -x database_url=postgresql+psycopg://ontology:ontology@localhost:5432/ontology upgrade head --sql
+
+postgres-check: # requires POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://...
+	python scripts/postgres_check.py

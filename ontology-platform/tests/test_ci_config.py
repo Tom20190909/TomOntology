@@ -23,3 +23,12 @@ def test_makefile_exposes_alembic_dry_run() -> None:
     assert "postgresql+psycopg://" in text
     assert "-x database_url=" in text
     assert "upgrade head --sql" in text
+
+
+def test_makefile_exposes_opt_in_postgres_check() -> None:
+    makefile = REPO_ROOT / "ontology-platform" / "Makefile"
+    text = makefile.read_text(encoding="utf-8")
+
+    assert "postgres-check:" in text
+    assert "POSTGRES_CHECK_DATABASE_URL" in text
+    assert "scripts/postgres_check.py" in text
