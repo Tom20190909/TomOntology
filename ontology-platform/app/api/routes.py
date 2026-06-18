@@ -29,6 +29,7 @@ from app.ingest.jdbc_connector import pull_jdbc_source
 from app.ingest.rest_connector import pull_rest_source
 from app.models import (
     ActionTypeModel,
+    AgentAutonomyEvalGateModel,
     AgentToolBindingModel,
     AlertEventModel,
     ApprovalRequestModel,
@@ -60,6 +61,8 @@ from app.schemas import (
     ActionInvoke,
     ActionResult,
     Actor,
+    AgentAutonomyEvalGateCreate,
+    AgentAutonomyEvalGateOut,
     AgentInvokeOut,
     AgentInvokeRequest,
     AgentToolListOut,
@@ -2041,6 +2044,120 @@ def search_ontology_rag(req: OntologyRagSearch, db: DbSession, actor: CurrentAct
 @router.post("/ai/agent/invoke", response_model=AgentInvokeOut)
 def invoke_ai_agent(req: AgentInvokeRequest, db: DbSession, actor: CurrentActor) -> AgentInvokeOut:
     return invoke_agent(db, actor, req)
+
+
+def _metric_threshold_results(payload: AgentAutonomyEvalGateCreate) -> dict[str, Any]:
+    results: dict[str, Any] = {}
+    missing_metrics: list[str] = []
+    failed_metrics: dict[str, dict[str, float]] = {}
+    for key, threshold in payload.thresholds.items():
+        metric = payload.metrics.get(key)
+        if metric is None:
+            missing_metrics.append(key)
+            results[key] = {"threshold": threshold, "passed": False}
+            continue
+        passed = metric >= threshold
+        results[key] = {"metric": metric, "threshold": threshold, "passed": passed}
+        if not passed:
+            failed_metrics[key] = {"metric": metric, "threshold": threshold}
+    return {
+        "thresholds_met": not missing_metrics and not failed_metrics,
+        "missing_metrics": missing_metrics,
+        "failed_metrics": failed_metrics,
+        "results": results,
+    }
+
+
+def _agent_autonomy_eval_gate_out(gate: AgentAutonomyEvalGateModel) -> AgentAutonomyEvalGateOut:
+    return AgentAutonomyEvalGateOut(
+        id=gate.id,
+        tenant_key=gate.tenant_key,
+        autonomy_tier=cast(Literal["T2", "T3"], gate.autonomy_tier),
+        scope=gate.scope,
+        status=cast(Literal["passed", "failed", "revoked"], gate.status),
+        thresholds={str(key): float(value) for key, value in gate.thresholds.items()},
+        metrics={str(key): float(value) for key, value in gate.metrics.items()},
+        evidence_hash=gate.evidence_hash,
+        recorded_by=gate.recorded_by,
+        audit_id=gate.audit_id,
+        created_at=gate.created_at,
+        expires_at=gate.expires_at,
+    )
+
+
+@router.post(
+    "/platform/tenants/{tenant_key}/ai/autonomy/eval-gates",
+    response_model=AgentAutonomyEvalGateOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def record_agent_autonomy_eval_gate(
+    tenant_key: str,
+    payload: AgentAutonomyEvalGateCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> AgentAutonomyEvalGateOut:
+    _tenant_or_404(db, tenant_key, actor)
+    if not policy.can_read_audit_logs(actor):
+        raise HTTPException(403, "autonomy eval gate recording requires admin or auditor role")
+
+    threshold_results = _metric_threshold_results(payload)
+    gate_status = "passed" if threshold_results["thresholds_met"] else "failed"
+    gate_summary: dict[str, Any] = {
+        "tenant_key": tenant_key,
+        "autonomy_tier": payload.autonomy_tier,
+        "scope": payload.scope,
+        "status": gate_status,
+        "thresholds": payload.thresholds,
+        "metrics": payload.metrics,
+        "threshold_results": threshold_results,
+        "expires_at": payload.expires_at.isoformat(),
+    }
+    evidence_hash = _stable_hash({**gate_summary, "evidence": payload.evidence})
+    gate_summary["evidence_hash"] = evidence_hash
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="ai.autonomy.eval_gate.record",
+        purpose="ai_autonomy_eval_gate",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "autonomy_tier": payload.autonomy_tier,
+            "scope": payload.scope,
+            "status": gate_status,
+            "thresholds_met": threshold_results["thresholds_met"],
+            "missing_metrics": threshold_results["missing_metrics"],
+            "failed_metrics": threshold_results["failed_metrics"],
+        },
+        edits=[
+            {
+                "op": "record_agent_autonomy_eval_gate",
+                "tenant_key": tenant_key,
+                "autonomy_tier": payload.autonomy_tier,
+                "scope": payload.scope,
+                "status": gate_status,
+            }
+        ],
+        simulation={"gate": gate_summary},
+        status="recorded",
+    )
+    gate = AgentAutonomyEvalGateModel(
+        tenant_key=tenant_key,
+        autonomy_tier=payload.autonomy_tier,
+        scope=payload.scope,
+        status=gate_status,
+        thresholds=payload.thresholds,
+        metrics=payload.metrics,
+        evidence=payload.evidence,
+        evidence_hash=evidence_hash,
+        recorded_by=actor.id,
+        audit_id=audit.id,
+        expires_at=payload.expires_at,
+    )
+    db.add(gate)
+    db.commit()
+    db.refresh(gate)
+    return _agent_autonomy_eval_gate_out(gate)
 
 
 # ----------------------------------------------------------------- single object

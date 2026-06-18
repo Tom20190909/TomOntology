@@ -199,6 +199,38 @@ class ComplianceEvidenceBundleCreate(BaseModel):
     scope: Literal["platform_resilience"]
 
 
+class AgentAutonomyEvalGateCreate(BaseModel):
+    autonomy_tier: Literal["T2", "T3"]
+    scope: str = Field(..., max_length=256, pattern=r"^(action|read):[A-Za-z0-9_.:*:-]+$")
+    thresholds: dict[str, float] = Field(..., min_length=1)
+    metrics: dict[str, float] = Field(..., min_length=1)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    expires_at: dt.datetime
+
+    @field_validator("expires_at")
+    @classmethod
+    def _expires_in_future(cls, value: dt.datetime) -> dt.datetime:
+        value_utc = value.replace(tzinfo=dt.UTC) if value.tzinfo is None else value.astimezone(dt.UTC)
+        if value_utc <= dt.datetime.now(dt.UTC):
+            raise ValueError("expires_at must be in the future")
+        return value_utc
+
+
+class AgentAutonomyEvalGateOut(BaseModel):
+    id: int
+    tenant_key: str
+    autonomy_tier: Literal["T2", "T3"]
+    scope: str
+    status: Literal["passed", "failed", "revoked"]
+    thresholds: dict[str, float]
+    metrics: dict[str, float]
+    evidence_hash: str
+    recorded_by: str
+    audit_id: int
+    created_at: dt.datetime
+    expires_at: dt.datetime
+
+
 # ------------------------------------------------------------------ raw landing
 class RawBatchCreate(BaseModel):
     batch_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
