@@ -188,6 +188,49 @@ def test_rollback_branch_with_populated_property_is_blocked() -> None:
     assert any(prop["key"] == property_key for prop in object_type.json()["properties"])
 
 
+def test_abandon_open_branch_rejects_proposed_changes_and_audits() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-abandon")
+    property_key = _unique_key("abandonedOwner")
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
+
+    abandoned = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/abandon",
+        headers=BOB,
+    )
+    merged = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
+        headers=BOB,
+    )
+    object_type = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+
+    assert abandoned.status_code == 200
+    body = abandoned.json()
+    assert body["status"] == "abandoned"
+    assert body["rejected_changes"] == 1
+    assert body["changes"][0]["status"] == "rejected"
+    assert merged.status_code == 409
+    assert not any(prop["key"] == property_key for prop in object_type.json()["properties"])
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+    assert audit is not None
+    assert audit.action_key == "ontology.branch.abandon"
+    assert audit.status == "abandoned"
+    assert audit.decision["branch"] == branch_key
+
+
+def test_abandon_branch_requires_tenant_admin() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-abandon-denied")
+    _create_branch(branch_key)
+
+    denied = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/abandon",
+        headers=ALICE,
+    )
+
+    assert denied.status_code == 403
+
+
 def test_contract_merge_is_blocked_until_impact_is_compatible() -> None:
     branch_key = _unique_key("risk-schema-p6-2-contract-block")
 

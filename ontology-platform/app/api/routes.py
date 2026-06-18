@@ -665,6 +665,62 @@ def rollback_ontology_branch(
     }
 
 
+@router.post("/platform/tenants/{tenant_key}/packages/{package_name}/branches/{branch_name}/abandon")
+def abandon_ontology_branch(
+    tenant_key: str,
+    package_name: str,
+    branch_name: str,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _require_tenant_admin(tenant_key, actor)
+    branch = _branch_or_404(db, tenant_key, package_name, branch_name, actor)
+    if branch.status != "open":
+        raise HTTPException(409, "only open ontology branches can be abandoned")
+    changes = (
+        db.execute(
+            select(OntologySchemaChangeModel)
+            .where(
+                OntologySchemaChangeModel.branch_id == branch.id,
+                OntologySchemaChangeModel.status == "proposed",
+            )
+            .order_by(OntologySchemaChangeModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    for change in changes:
+        change.status = "rejected"
+    branch.status = "abandoned"
+    branch.updated_at = dt.datetime.now(dt.UTC)
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="ontology.branch.abandon",
+        purpose="ontology_schema_governance",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "package_name": package_name,
+            "branch": branch.branch,
+            "rejected_changes": len(changes),
+        },
+        edits=[_schema_change_audit_edit(change, "reject_schema_change") for change in changes],
+        simulation={"abandoned_change_ids": [change.id for change in changes]},
+        status="abandoned",
+    )
+    db.commit()
+    return {
+        "tenant_key": tenant_key,
+        "package_name": package_name,
+        "branch": branch.branch,
+        "status": branch.status,
+        "rejected_changes": len(changes),
+        "audit_id": audit.id,
+        "changes": [_schema_change_out(branch, change) for change in changes],
+    }
+
+
 @router.get("/platform/tenants/{tenant_key}/ontology/object-types")
 def list_tenant_object_types(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
     _tenant_or_404(db, tenant_key, actor)
