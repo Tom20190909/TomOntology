@@ -199,6 +199,7 @@
 ### P6.4 Increment Notes
 
 - Planned order: projected ObjectSet traversal -> scale/staleness traversal gates -> traversal latency evidence -> graph projection indexes/migration coverage -> independent security/performance review.
+- ObjectSet `searchAround`/`pivotTo` traversal now reads `graph_link_projection` with target visibility predicates pushed into the projection join and returns policy-safe traversal plan evidence.
 
 ## Working Rules
 

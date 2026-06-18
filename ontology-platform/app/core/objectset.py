@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core import policy
 from app.core.provenance import public_object_provenance
 from app.core.tracing import tracer
-from app.models import LinkModel, ObjectModel, PropertyTypeModel
+from app.models import GraphLinkProjectionModel, LinkModel, ObjectModel, ProjectionCheckpointModel, PropertyTypeModel
 from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
 
 ObjectSetItem = dict[str, Any]
@@ -335,24 +335,98 @@ def _apply_search(db: Session, items: list[ObjectSetItem], args: dict, actor: Ac
     return [item for item in items if item["rid"] in matched_rids]
 
 
-def _apply_traverse(db: Session, items: list[ObjectSetItem], args: dict, actor: Actor) -> list[ObjectSetItem]:
+def _apply_traverse(
+    db: Session, items: list[ObjectSetItem], args: dict, actor: Actor
+) -> tuple[list[ObjectSetItem], dict[str, Any]]:
     """searchAround / pivotTo: follow a link to a new set of objects (deduped)."""
     link_type = args.get("linkType")
     if not isinstance(link_type, str):
-        return []
-    target_rids: list[str] = []
-    seen: set[str] = set()
-    for it in items:
-        for to_rid in _links_of(db, it["rid"]).get(link_type, []):
-            if to_rid in seen:
-                continue
-            seen.add(to_rid)
-            target_rids.append(to_rid)
-    if not target_rids:
-        return []
+        return [], _traversal_plan("invalid", "", len(items), 0, 0, _graph_projection_lag_seconds(db))
+    input_rids = [str(item["rid"]) for item in items]
+    if not input_rids:
+        return [], _traversal_plan("graph_link_projection", link_type, 0, 0, 0, _graph_projection_lag_seconds(db))
+    visibility_clause = _visibility_clause(db, actor)
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if visibility_clause is False or not visible_types:
+        return [], _traversal_plan(
+            "graph_link_projection",
+            link_type,
+            len(input_rids),
+            0,
+            0,
+            _graph_projection_lag_seconds(db),
+        )
+    visibility_filter: Any = visibility_clause
+    rows = (
+        db.execute(
+            select(
+                GraphLinkProjectionModel.from_rid.label("from_rid"),
+                ObjectModel.rid.label("rid"),
+                ObjectModel.type.label("type"),
+                ObjectModel.primary_key.label("primary_key"),
+                ObjectModel.security.label("security"),
+                ObjectModel.provenance.label("provenance"),
+            )
+            .join(ObjectModel, ObjectModel.rid == GraphLinkProjectionModel.to_rid)
+            .where(
+                GraphLinkProjectionModel.tenant_key == actor.tenant_id,
+                GraphLinkProjectionModel.from_rid.in_(input_rids),
+                GraphLinkProjectionModel.link_type == link_type,
+                GraphLinkProjectionModel.deleted.is_(False),
+                ObjectModel.deleted.is_(False),
+                ObjectModel.type.in_(visible_types),
+                visibility_filter,
+            )
+            .order_by(GraphLinkProjectionModel.id)
+        )
+        .mappings()
+        .all()
+    )
+    targets_by_from: dict[str, list[ObjectSetItem]] = {}
+    for row in rows:
+        targets_by_from.setdefault(str(row["from_rid"]), []).append(_item_from_row(dict(row)))
 
-    by_rid = _visible_objects_by_rid(db, target_rids, actor)
-    return [by_rid[rid] for rid in target_rids if rid in by_rid]
+    result: list[ObjectSetItem] = []
+    seen_targets: set[str] = set()
+    for from_rid in input_rids:
+        for target in targets_by_from.get(from_rid, []):
+            if target["rid"] in seen_targets:
+                continue
+            seen_targets.add(str(target["rid"]))
+            result.append(target)
+    return result, _traversal_plan(
+        "graph_link_projection",
+        link_type,
+        len(input_rids),
+        len(rows),
+        len(result),
+        _graph_projection_lag_seconds(db),
+    )
+
+
+def _graph_projection_lag_seconds(db: Session) -> float:
+    checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+    if checkpoint is None:
+        return 0.0
+    return max(0.0, float(checkpoint.lag_seconds or 0.0))
+
+
+def _traversal_plan(
+    source: str,
+    link_type: str,
+    input_count: int,
+    edge_count: int,
+    visible_count: int,
+    projection_lag_seconds: float,
+) -> dict[str, Any]:
+    return {
+        "source": source,
+        "link_type": link_type,
+        "input_count": input_count,
+        "edge_count": edge_count,
+        "visible_count": visible_count,
+        "projection_lag_seconds": projection_lag_seconds,
+    }
 
 
 def _visible_stored_properties(
@@ -411,13 +485,15 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
         span.set_attribute("actor.id", actor.id)
         policy.install_database_policy_context(db, actor)
         items = _base(db, base_type, actor)
+        traversal_plans: list[dict[str, Any]] = []
         for step in pipeline:
             if step.op == "filter":
                 items = _apply_filter(db, items, step.args, actor)
             elif step.op == "search":
                 items = _apply_search(db, items, step.args, actor)
             elif step.op in ("searchAround", "pivotTo"):
-                items = _apply_traverse(db, items, step.args, actor)
+                items, traversal_plan = _apply_traverse(db, items, step.args, actor)
+                traversal_plans.append(traversal_plan)
 
         # ---- policy is part of evaluation, applied to the final set ----
         visible: list[ObjectOut] = []
@@ -439,4 +515,9 @@ def evaluate(db: Session, base_type: str, pipeline: list[ObjectSetOp], actor: Ac
                 )
             )
         span.set_attribute("objectset.result_count", len(visible))
-        return ObjectSetResult(objects=visible, total=len(visible), redactions=total_redactions)
+        return ObjectSetResult(
+            objects=visible,
+            total=len(visible),
+            redactions=total_redactions,
+            plan={"traversals": traversal_plans} if traversal_plans else {},
+        )

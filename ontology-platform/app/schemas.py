@@ -198,6 +198,7 @@ class ObjectSetResult(BaseModel):
     objects: list[ObjectOut]
     total: int
     redactions: int = Field(0, description="properties hidden by policy on returned objects")
+    plan: dict[str, Any] = Field(default_factory=dict, description="policy-safe evaluation plan evidence")
 
 
 class WorkbenchObjectSetCreate(BaseModel):
