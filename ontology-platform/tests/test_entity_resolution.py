@@ -18,6 +18,7 @@ with SessionLocal() as _db:
 client = TestClient(app)
 ALICE = {"X-Actor-Id": "alice"}
 BOB = {"X-Actor-Id": "bob"}
+CAROL = {"X-Actor-Id": "carol"}
 
 
 def _unique_key(prefix: str) -> str:
@@ -153,6 +154,8 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
             .one()
         )
         outbox = db.execute(select(OutboxModel).order_by(OutboxModel.id.desc()).limit(1)).scalars().one()
+    listed = client.get("/entity-resolution/candidates?object_type=Person", headers=BOB)
+    hidden = client.get("/entity-resolution/candidates?object_type=Person", headers=CAROL)
     assert existing is not None
     assert existing.deleted is False
     assert created_obj.deleted is False
@@ -175,6 +178,13 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
     assert "er_candidates" not in audit.edits[2]
     assert outbox.payload["edits"][2]["candidate_count"] == 1
     assert "er_candidates" not in outbox.payload["edits"][2]
+    assert listed.status_code == 200
+    listed_candidate = next(item for item in listed.json()["candidates"] if item["id"] == candidate.id)
+    assert listed_candidate["relation"] == "possibly_same_as"
+    assert listed_candidate["score_band"] == "review"
+    assert listed_candidate["features"] == candidate.features
+    assert hidden.status_code == 200
+    assert all(item["object_type"] != "Person" for item in hidden.json()["candidates"])
 
 
 def test_same_batch_weak_email_matches_create_review_candidate_between_new_objects() -> None:

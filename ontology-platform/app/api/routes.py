@@ -30,6 +30,7 @@ from app.models import (
     ApprovalRequestModel,
     AuditLogModel,
     EditLogModel,
+    EntityResolutionCandidateModel,
     LinkModel,
     ObjectModel,
     ObjectSetSubscriptionModel,
@@ -991,6 +992,115 @@ def list_action_types(db: DbSession, actor: CurrentActor) -> list[dict]:
         .all()
     )
     return [{"key": r.key, "displayName": r.display_name, "targetType": r.target_type, **r.definition} for r in rows]
+
+
+# ------------------------------------------------------------ entity resolution
+def _visible_rids_query(db: Session, actor: Actor, object_type: str | None = None):
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        return None
+    if object_type is not None:
+        if object_type not in visible_types:
+            return None
+        predicate = policy.object_visibility_predicate(actor, object_type)
+    else:
+        predicate = policy.object_visibility_predicate(actor)
+    visibility_clause = predicate.to_sqlalchemy(db.get_bind().dialect.name)
+    if visibility_clause is False:
+        return None
+    visibility_filter: Any = visibility_clause
+    query = select(ObjectModel.rid).where(ObjectModel.deleted.is_(False), visibility_filter)
+    if object_type is not None:
+        query = query.where(ObjectModel.type == object_type)
+    else:
+        query = query.where(ObjectModel.type.in_(visible_types))
+    return query
+
+
+def _visible_rid_set(db: Session, actor: Actor, rids: set[str]) -> set[str]:
+    if not rids:
+        return set()
+    visible_query = _visible_rids_query(db, actor)
+    if visible_query is None:
+        return set()
+    return set(
+        db.execute(
+            select(ObjectModel.rid).where(
+                ObjectModel.rid.in_(sorted(rids)),
+                ObjectModel.rid.in_(visible_query),
+            )
+        ).scalars()
+    )
+
+
+def _safe_er_candidate_evidence(db: Session, actor: Actor, evidence: dict[str, Any]) -> dict[str, Any]:
+    probabilistic = evidence.get("probabilistic", {}) if isinstance(evidence.get("probabilistic"), dict) else {}
+    graph_context = evidence.get("graph_context", {}) if isinstance(evidence.get("graph_context"), dict) else {}
+    shared_links = graph_context.get("shared_links", []) if isinstance(graph_context.get("shared_links"), list) else []
+    target_rids = {
+        str(item["to_rid"]) for item in shared_links if isinstance(item, dict) and isinstance(item.get("to_rid"), str)
+    }
+    visible_targets = _visible_rid_set(db, actor, target_rids)
+    safe_shared_links = [
+        {"link_type": str(item["link_type"]), "to_rid": str(item["to_rid"])}
+        for item in shared_links
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("link_type"), str)
+            and isinstance(item.get("to_rid"), str)
+            and item["to_rid"] in visible_targets
+        )
+    ]
+    return {"probabilistic": probabilistic, "graph_context": {"shared_links": safe_shared_links}}
+
+
+def _er_candidate_out(db: Session, actor: Actor, candidate: EntityResolutionCandidateModel) -> dict[str, Any]:
+    evidence = candidate.evidence if isinstance(candidate.evidence, dict) else {}
+    return {
+        "id": candidate.id,
+        "object_type": candidate.object_type,
+        "left_rid": candidate.left_rid,
+        "right_rid": candidate.right_rid,
+        "match_kind": candidate.match_kind,
+        "relation": candidate.relation,
+        "status": candidate.status,
+        "confidence": candidate.confidence,
+        "score_band": candidate.score_band,
+        "features": candidate.features,
+        "evidence": _safe_er_candidate_evidence(db, actor, evidence),
+        "match_version": candidate.match_version,
+        "created_at": candidate.created_at.isoformat(),
+    }
+
+
+@router.get("/entity-resolution/candidates")
+def list_entity_resolution_candidates(
+    db: DbSession,
+    actor: CurrentActor,
+    object_type: str | None = None,
+    candidate_status: str = "pending",
+    limit: int = 50,
+) -> dict[str, Any]:
+    if candidate_status not in {"pending", "accepted"}:
+        raise HTTPException(400, "candidate_status must be pending or accepted")
+    visible_query = _visible_rids_query(db, actor, object_type)
+    if visible_query is None:
+        return {"candidates": []}
+    bounded_limit = min(max(limit, 1), 100)
+    query = (
+        select(EntityResolutionCandidateModel)
+        .where(
+            EntityResolutionCandidateModel.status == candidate_status,
+            EntityResolutionCandidateModel.left_rid.in_(visible_query),
+            EntityResolutionCandidateModel.right_rid.in_(visible_query),
+        )
+        .order_by(EntityResolutionCandidateModel.confidence.desc(), EntityResolutionCandidateModel.created_at.desc())
+        .limit(bounded_limit)
+    )
+    if object_type is not None:
+        query = query.where(EntityResolutionCandidateModel.object_type == object_type)
+    rows = db.execute(query).scalars().all()
+    return {"candidates": [_er_candidate_out(db, actor, row) for row in rows]}
 
 
 # ----------------------------------------------------------------- Source Registry

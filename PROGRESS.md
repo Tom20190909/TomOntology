@@ -182,6 +182,7 @@
 - ER candidates now carry P6.3 metadata: relation, score band, probabilistic features, and graph evidence, with Alembic migration coverage.
 - Weak email ER candidates now use deterministic probabilistic feature scoring instead of a fixed confidence constant.
 - ER scoring now includes graph-context evidence from shared outgoing links and boosts calibrated confidence without crossing tenant boundaries.
+- `/entity-resolution/candidates` exposes calibrated candidates only when both sides are visible to the actor, with graph evidence targets redacted by policy.
 
 ## Working Rules
 
