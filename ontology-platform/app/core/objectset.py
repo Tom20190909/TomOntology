@@ -17,7 +17,14 @@ from sqlalchemy.orm import Session
 from app.core import policy
 from app.core.provenance import public_object_provenance
 from app.core.tracing import tracer
-from app.models import GraphLinkProjectionModel, LinkModel, ObjectModel, ProjectionCheckpointModel, PropertyTypeModel
+from app.models import (
+    GraphLinkProjectionModel,
+    LinkModel,
+    ObjectModel,
+    OutboxModel,
+    ProjectionCheckpointModel,
+    PropertyTypeModel,
+)
 from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
 
 ObjectSetItem = dict[str, Any]
@@ -358,6 +365,7 @@ def _apply_traverse(
             edge_limit,
         )
     input_rids = [str(item["rid"]) for item in items]
+    freshness = _graph_projection_freshness(db)
     if not input_rids:
         return [], _traversal_plan(
             "graph_link_projection",
@@ -365,23 +373,26 @@ def _apply_traverse(
             0,
             0,
             0,
-            _graph_projection_lag_seconds(db),
+            freshness["lag_seconds"],
             _elapsed_ms(started),
             edge_limit,
+            checkpoint_last_outbox_id=freshness["checkpoint_last_outbox_id"],
+            pending_graph_outbox_id=freshness["pending_graph_outbox_id"],
         )
-    projection_lag_seconds = _graph_projection_lag_seconds(db)
-    if projection_lag_seconds > GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS:
+    if freshness["blocked"]:
         return [], _traversal_plan(
             "graph_link_projection",
             link_type,
             len(input_rids),
             0,
             0,
-            projection_lag_seconds,
+            freshness["lag_seconds"],
             _elapsed_ms(started),
             edge_limit,
             blocked=True,
-            block_reason="projection_lag_exceeded",
+            block_reason=freshness["block_reason"],
+            checkpoint_last_outbox_id=freshness["checkpoint_last_outbox_id"],
+            pending_graph_outbox_id=freshness["pending_graph_outbox_id"],
         )
     visibility_clause = _visibility_clause(db, actor)
     visible_types = policy.tenant_visible_object_types(db, actor)
@@ -392,9 +403,11 @@ def _apply_traverse(
             len(input_rids),
             0,
             0,
-            projection_lag_seconds,
+            freshness["lag_seconds"],
             _elapsed_ms(started),
             edge_limit,
+            checkpoint_last_outbox_id=freshness["checkpoint_last_outbox_id"],
+            pending_graph_outbox_id=freshness["pending_graph_outbox_id"],
         )
     visibility_filter: Any = visibility_clause
     rows = (
@@ -443,10 +456,12 @@ def _apply_traverse(
         len(input_rids),
         len(rows),
         len(result),
-        projection_lag_seconds,
+        freshness["lag_seconds"],
         _elapsed_ms(started),
         edge_limit,
         truncated=truncated,
+        checkpoint_last_outbox_id=freshness["checkpoint_last_outbox_id"],
+        pending_graph_outbox_id=freshness["pending_graph_outbox_id"],
     )
 
 
@@ -455,6 +470,61 @@ def _graph_projection_lag_seconds(db: Session) -> float:
     if checkpoint is None:
         return 0.0
     return max(0.0, float(checkpoint.lag_seconds or 0.0))
+
+
+def _graph_projection_freshness(db: Session) -> dict[str, Any]:
+    checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+    if checkpoint is None:
+        return {
+            "blocked": True,
+            "block_reason": "projection_checkpoint_missing",
+            "lag_seconds": 0.0,
+            "checkpoint_last_outbox_id": 0,
+            "pending_graph_outbox_id": _pending_graph_outbox_id(db, 0),
+        }
+    last_outbox_id = int(checkpoint.last_outbox_id or 0)
+    pending_graph_outbox_id = _pending_graph_outbox_id(db, last_outbox_id)
+    lag_seconds = max(0.0, float(checkpoint.lag_seconds or 0.0))
+    if pending_graph_outbox_id is not None:
+        return {
+            "blocked": True,
+            "block_reason": "projection_checkpoint_stale",
+            "lag_seconds": lag_seconds,
+            "checkpoint_last_outbox_id": last_outbox_id,
+            "pending_graph_outbox_id": pending_graph_outbox_id,
+        }
+    if lag_seconds > GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS:
+        return {
+            "blocked": True,
+            "block_reason": "projection_lag_exceeded",
+            "lag_seconds": lag_seconds,
+            "checkpoint_last_outbox_id": last_outbox_id,
+            "pending_graph_outbox_id": None,
+        }
+    return {
+        "blocked": False,
+        "block_reason": None,
+        "lag_seconds": lag_seconds,
+        "checkpoint_last_outbox_id": last_outbox_id,
+        "pending_graph_outbox_id": None,
+    }
+
+
+def _pending_graph_outbox_id(db: Session, after_outbox_id: int) -> int | None:
+    rows = db.execute(
+        select(OutboxModel.id, OutboxModel.payload)
+        .where(OutboxModel.id > after_outbox_id, OutboxModel.topic == "ontology.edits.applied")
+        .order_by(OutboxModel.id)
+    ).all()
+    for outbox_id, payload in rows:
+        if _payload_has_graph_edit(payload):
+            return int(outbox_id)
+    return None
+
+
+def _payload_has_graph_edit(payload: dict[str, Any]) -> bool:
+    edits = payload.get("edits", []) if isinstance(payload, dict) else []
+    return any(isinstance(edit, dict) and edit.get("op") in {"link", "unlink"} for edit in edits)
 
 
 def _traversal_plan(
@@ -469,6 +539,8 @@ def _traversal_plan(
     blocked: bool = False,
     block_reason: str | None = None,
     truncated: bool = False,
+    checkpoint_last_outbox_id: int = 0,
+    pending_graph_outbox_id: int | None = None,
 ) -> dict[str, Any]:
     plan: dict[str, Any] = {
         "source": source,
@@ -484,9 +556,12 @@ def _traversal_plan(
         "edge_limit": edge_limit,
         "truncated": truncated,
         "blocked": blocked,
+        "checkpoint_last_outbox_id": checkpoint_last_outbox_id,
     }
     if block_reason is not None:
         plan["block_reason"] = block_reason
+    if pending_graph_outbox_id is not None:
+        plan["pending_graph_outbox_id"] = pending_graph_outbox_id
     return plan
 
 

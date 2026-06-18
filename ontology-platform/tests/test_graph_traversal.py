@@ -9,7 +9,7 @@ from sqlalchemy import event, select
 from app.api.deps import USERS
 from app.api.routes import _visible_workbench_links
 from app.db import SessionLocal, engine, init_db
-from app.models import GraphLinkProjectionModel, ObjectModel, OutboxModel, ProjectionCheckpointModel
+from app.models import GraphLinkProjectionModel, LinkModel, ObjectModel, OutboxModel, ProjectionCheckpointModel
 from app.seed.access_risk import seed
 from tests.test_smoke import BOB, client
 
@@ -39,6 +39,7 @@ def _ensure_projected_edge(from_rid: str, link_type: str, to_rid: str, email: st
             checkpoint = ProjectionCheckpointModel(name="graph_links")
             db.add(checkpoint)
         checkpoint.lag_seconds = 0.0
+        checkpoint.last_outbox_id = max(checkpoint.last_outbox_id or 0, outbox.id)
         existing = (
             db.execute(
                 select(GraphLinkProjectionModel).where(
@@ -66,6 +67,18 @@ def _ensure_projected_edge(from_rid: str, link_type: str, to_rid: str, email: st
             existing.deleted = False
             existing.projected_outbox_id = outbox.id
             existing.projected_at = dt.datetime.now(dt.UTC)
+        db.commit()
+
+
+def _mark_graph_checkpoint_caught_up() -> None:
+    with SessionLocal() as db:
+        head = db.execute(select(OutboxModel.id).order_by(OutboxModel.id.desc()).limit(1)).scalar_one_or_none() or 0
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        if checkpoint is None:
+            checkpoint = ProjectionCheckpointModel(name="graph_links")
+            db.add(checkpoint)
+        checkpoint.last_outbox_id = head
+        checkpoint.lag_seconds = 0.0
         db.commit()
 
 
@@ -141,6 +154,80 @@ def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate
     assert traversal["projection_lag_seconds"] == 9999.0
     assert traversal["projection_lag_limit_seconds"] > 0
     assert traversal["traversal_latency_ms"] >= 0
+    _mark_graph_checkpoint_caught_up()
+
+
+def test_objectset_traversal_fails_closed_when_graph_checkpoint_is_missing() -> None:
+    person_rid = f"ri.person.graph_traversal_missing_checkpoint.{uuid.uuid4().hex[:8]}"
+    email = f"graph-traversal-missing-checkpoint-{uuid.uuid4().hex[:8]}@example.test"
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
+    with SessionLocal() as db:
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        if checkpoint is not None:
+            db.delete(checkpoint)
+            db.commit()
+
+    body = {
+        "base_type": "Person",
+        "pipeline": [
+            {"op": "filter", "args": {"property": "email", "operator": "eq", "value": email}},
+            {"op": "searchAround", "args": {"linkType": "accessedAsset"}},
+        ],
+    }
+    response = client.post("/objectsets/query", json=body, headers=BOB)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["objects"] == []
+    traversal = payload["plan"]["traversals"][0]
+    assert traversal["blocked"] is True
+    assert traversal["block_reason"] == "projection_checkpoint_missing"
+    _mark_graph_checkpoint_caught_up()
+
+
+def test_objectset_traversal_fails_closed_when_link_outbox_is_unprojected() -> None:
+    person_rid = f"ri.person.graph_traversal_pending.{uuid.uuid4().hex[:8]}"
+    email = f"graph-traversal-pending-{uuid.uuid4().hex[:8]}@example.test"
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
+    with SessionLocal() as db:
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        assert checkpoint is not None
+        checkpoint.lag_seconds = 0.0
+        checkpoint_before = checkpoint.last_outbox_id
+        pending = OutboxModel(
+            topic="ontology.edits.applied",
+            payload={
+                "edits": [
+                    {
+                        "op": "link",
+                        "from_rid": person_rid,
+                        "link_type": "accessedAsset",
+                        "to_rid": "ri.asset.wiki",
+                    }
+                ]
+            },
+        )
+        db.add(pending)
+        db.commit()
+
+    body = {
+        "base_type": "Person",
+        "pipeline": [
+            {"op": "filter", "args": {"property": "email", "operator": "eq", "value": email}},
+            {"op": "searchAround", "args": {"linkType": "accessedAsset"}},
+        ],
+    }
+    response = client.post("/objectsets/query", json=body, headers=BOB)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["objects"] == []
+    traversal = payload["plan"]["traversals"][0]
+    assert traversal["blocked"] is True
+    assert traversal["block_reason"] == "projection_checkpoint_stale"
+    assert traversal["checkpoint_last_outbox_id"] == checkpoint_before
+    assert traversal["pending_graph_outbox_id"] > checkpoint_before
+    _mark_graph_checkpoint_caught_up()
 
 
 def test_objectset_traversal_applies_caller_fanout_gate() -> None:
@@ -189,3 +276,54 @@ def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> No
     assert any(link.from_rid == person_rid for link in incoming)
     assert any("graph_link_projection" in statement for statement in statements)
     assert all("obj_link" not in statement for statement in statements)
+
+
+def test_seed_does_not_mutate_graph_checkpoint_after_objects_exist() -> None:
+    with SessionLocal() as db:
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        if checkpoint is None:
+            checkpoint = ProjectionCheckpointModel(name="graph_links", last_outbox_id=0, lag_seconds=17.0)
+            db.add(checkpoint)
+            db.flush()
+        checkpoint.last_outbox_id = 7
+        checkpoint.lag_seconds = 17.0
+        guard = db.get(ObjectModel, "ri.asset.seed_checkpoint_guard")
+        if guard is None:
+            db.add(
+                ObjectModel(
+                    rid="ri.asset.seed_checkpoint_guard",
+                    type="Asset",
+                    primary_key={"system": "seed-checkpoint-guard"},
+                    properties={"name": "Seed Checkpoint Guard"},
+                    security={"classification": "secret", "compartments": ["project-x"]},
+                )
+            )
+            db.add(
+                LinkModel(
+                    from_rid="ri.person.zhangwei",
+                    link_type="accessedAsset",
+                    to_rid="ri.asset.seed_checkpoint_guard",
+                )
+            )
+        else:
+            guard.security = {"classification": "secret", "compartments": ["project-x"]}
+        db.commit()
+
+    with SessionLocal() as db:
+        seed(db)
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        projection = (
+            db.execute(
+                select(GraphLinkProjectionModel).where(
+                    GraphLinkProjectionModel.to_rid == "ri.asset.seed_checkpoint_guard"
+                )
+            )
+            .scalars()
+            .one_or_none()
+        )
+
+    assert checkpoint is not None
+    assert checkpoint.last_outbox_id == 7
+    assert checkpoint.lag_seconds == 17.0
+    assert projection is None
+    _mark_graph_checkpoint_caught_up()

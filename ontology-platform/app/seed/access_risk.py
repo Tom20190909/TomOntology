@@ -54,6 +54,13 @@ LINK_TYPES: list[tuple[str, str, str, str]] = [
     ("aboutPerson", "RiskFinding", "Person", "one"),
 ]
 
+SEED_LINKS: list[tuple[str, str, str]] = [
+    ("ri.person.zhangwei", "accessedAsset", "ri.asset.crm"),
+    ("ri.person.zhangwei", "accessedAsset", "ri.asset.vault"),
+    ("ri.person.lina", "accessedAsset", "ri.asset.wiki"),
+    ("ri.riskfinding.rf1", "aboutPerson", "ri.person.zhangwei"),
+]
+
 ACTION_TYPES: list[tuple[str, str, str, dict[str, object]]] = [
     (
         "asset.revoke_access",
@@ -279,7 +286,7 @@ def seed(db: Session) -> None:
                 )
 
     if db.execute(select(ObjectModel.rid)).first():
-        _ensure_seed_graph_projection(db)
+        _ensure_seed_graph_projection(db, initialize_checkpoint=False)
         db.commit()
         return  # instances already seeded
 
@@ -340,22 +347,14 @@ def seed(db: Session) -> None:
     )
     db.add_all([p1, p2, a1, a2, a3, rf1])
     db.add_all(
-        [
-            LinkModel(from_rid="ri.person.zhangwei", link_type="accessedAsset", to_rid="ri.asset.crm"),
-            LinkModel(from_rid="ri.person.zhangwei", link_type="accessedAsset", to_rid="ri.asset.vault"),
-            LinkModel(from_rid="ri.person.lina", link_type="accessedAsset", to_rid="ri.asset.wiki"),
-            LinkModel(from_rid="ri.riskfinding.rf1", link_type="aboutPerson", to_rid="ri.person.zhangwei"),
-        ]
+        [LinkModel(from_rid=from_rid, link_type=link_type, to_rid=to_rid) for from_rid, link_type, to_rid in SEED_LINKS]
     )
     db.flush()
-    _ensure_seed_graph_projection(db)
+    _ensure_seed_graph_projection(db, initialize_checkpoint=True)
     db.commit()
 
 
-def _ensure_seed_graph_projection(db: Session) -> None:
-    links = db.execute(select(LinkModel).order_by(LinkModel.id)).scalars().all()
-    if not links:
-        return
+def _ensure_seed_graph_projection(db: Session, initialize_checkpoint: bool) -> None:
     outbox = (
         db.execute(
             select(OutboxModel)
@@ -370,17 +369,17 @@ def _ensure_seed_graph_projection(db: Session) -> None:
         outbox = OutboxModel(topic="seed.graph_projection", payload={"source": "seed.access_risk"})
         db.add(outbox)
         db.flush()
-    for link in links:
-        from_obj = db.get(ObjectModel, link.from_rid)
-        to_obj = db.get(ObjectModel, link.to_rid)
+    for from_rid, link_type, to_rid in SEED_LINKS:
+        from_obj = db.get(ObjectModel, from_rid)
+        to_obj = db.get(ObjectModel, to_rid)
         if from_obj is None or to_obj is None or from_obj.tenant_key != to_obj.tenant_key:
             continue
         existing = (
             db.execute(
                 select(GraphLinkProjectionModel).where(
-                    GraphLinkProjectionModel.from_rid == link.from_rid,
-                    GraphLinkProjectionModel.link_type == link.link_type,
-                    GraphLinkProjectionModel.to_rid == link.to_rid,
+                    GraphLinkProjectionModel.from_rid == from_rid,
+                    GraphLinkProjectionModel.link_type == link_type,
+                    GraphLinkProjectionModel.to_rid == to_rid,
                 )
             )
             .scalars()
@@ -390,9 +389,9 @@ def _ensure_seed_graph_projection(db: Session) -> None:
             db.add(
                 GraphLinkProjectionModel(
                     tenant_key=from_obj.tenant_key,
-                    from_rid=link.from_rid,
-                    link_type=link.link_type,
-                    to_rid=link.to_rid,
+                    from_rid=from_rid,
+                    link_type=link_type,
+                    to_rid=to_rid,
                     deleted=False,
                     projected_outbox_id=outbox.id,
                 )
@@ -401,9 +400,5 @@ def _ensure_seed_graph_projection(db: Session) -> None:
             existing.tenant_key = from_obj.tenant_key
             existing.deleted = False
             existing.projected_outbox_id = outbox.id
-    checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
-    if checkpoint is None:
+    if initialize_checkpoint and db.get(ProjectionCheckpointModel, "graph_links") is None:
         db.add(ProjectionCheckpointModel(name="graph_links", last_outbox_id=outbox.id, lag_seconds=0.0))
-    else:
-        checkpoint.last_outbox_id = max(checkpoint.last_outbox_id, outbox.id)
-        checkpoint.lag_seconds = 0.0

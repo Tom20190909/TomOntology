@@ -3,6 +3,7 @@ from sqlalchemy import event  # noqa: E402
 
 from app.db import SessionLocal, engine, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.projections.worker import run_projection_once  # noqa: E402
 from app.seed.access_risk import seed  # noqa: E402
 
 init_db()
@@ -26,6 +27,9 @@ def test_ontology_loaded():
 
 
 def test_objectset_pipeline_and_traversal():
+    with SessionLocal() as db:
+        run_projection_once(db)
+        db.commit()
     body = {
         "base_type": "Person",
         "pipeline": [
