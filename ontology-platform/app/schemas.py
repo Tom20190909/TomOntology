@@ -157,6 +157,19 @@ class OntologySchemaChangeCreate(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class DeploymentSiteCreate(BaseModel):
+    site_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    display_name: str = Field(..., max_length=256)
+    region: str = Field(..., max_length=128)
+    role: Literal["primary", "secondary", "edge", "audit"]
+    status: Literal["planned", "healthy", "degraded", "unreachable", "draining"]
+    rpo_seconds: int = Field(..., ge=0)
+    rto_seconds: int = Field(..., ge=0)
+    replication_lag_seconds: float = Field(..., ge=0)
+    last_restore_duration_seconds: float | None = Field(default=None, ge=0)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
 # ------------------------------------------------------------------ raw landing
 class RawBatchCreate(BaseModel):
     batch_key: str = Field(..., max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")

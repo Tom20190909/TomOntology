@@ -31,6 +31,8 @@ from app.models import (
     AlertEventModel,
     ApprovalRequestModel,
     AuditLogModel,
+    DeploymentHealthEvidenceModel,
+    DeploymentSiteModel,
     EditLogModel,
     EntityResolutionCandidateModel,
     GraphLinkProjectionModel,
@@ -57,6 +59,7 @@ from app.schemas import (
     AgentInvokeRequest,
     AgentToolListOut,
     AgentToolOut,
+    DeploymentSiteCreate,
     ObjectOut,
     ObjectSetOp,
     ObjectSetQuery,
@@ -128,6 +131,60 @@ def _package_install_out(install: TenantPackageInstallModel) -> dict[str, Any]:
     }
 
 
+def _deployment_health_out(health: DeploymentHealthEvidenceModel | None) -> dict[str, Any] | None:
+    if health is None:
+        return None
+    return {
+        "id": health.id,
+        "observed_at": health.observed_at.isoformat(),
+        "status": health.status,
+        "replication_lag_seconds": health.replication_lag_seconds,
+        "last_restore_duration_seconds": health.last_restore_duration_seconds,
+        "rpo_seconds": health.rpo_seconds,
+        "rto_seconds": health.rto_seconds,
+        "rpo_met": health.rpo_met,
+        "rto_met": health.rto_met,
+        "evidence": health.evidence,
+        "recorded_by": health.recorded_by,
+        "audit_id": health.audit_id,
+    }
+
+
+def _deployment_site_out(
+    site: DeploymentSiteModel,
+    health: DeploymentHealthEvidenceModel | None,
+) -> dict[str, Any]:
+    return {
+        "id": site.id,
+        "tenant_key": site.tenant_key,
+        "site_key": site.site_key,
+        "display_name": site.display_name,
+        "region": site.region,
+        "role": site.role,
+        "status": site.status,
+        "rpo_seconds": site.rpo_seconds,
+        "rto_seconds": site.rto_seconds,
+        "created_by": site.created_by,
+        "created_at": site.created_at.isoformat(),
+        "updated_at": site.updated_at.isoformat(),
+        "health": _deployment_health_out(health),
+        "audit_id": health.audit_id if health is not None else None,
+    }
+
+
+def _latest_deployment_health(db: Session, site_id: int) -> DeploymentHealthEvidenceModel | None:
+    return (
+        db.execute(
+            select(DeploymentHealthEvidenceModel)
+            .where(DeploymentHealthEvidenceModel.site_id == site_id)
+            .order_by(DeploymentHealthEvidenceModel.observed_at.desc(), DeploymentHealthEvidenceModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .one_or_none()
+    )
+
+
 @router.get("/platform/packages")
 def list_platform_packages(db: DbSession) -> dict[str, Any]:
     packages = db.execute(select(OntologyPackageModel).order_by(OntologyPackageModel.name)).scalars().all()
@@ -190,6 +247,116 @@ def install_tenant_package(
     db.commit()
     db.refresh(install)
     return _package_install_out(install)
+
+
+@router.post("/platform/tenants/{tenant_key}/deployment-sites", status_code=status.HTTP_201_CREATED)
+def register_deployment_site(
+    tenant_key: str,
+    payload: DeploymentSiteCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    _require_tenant_admin(tenant_key, actor)
+    existing = db.execute(
+        select(DeploymentSiteModel).where(
+            DeploymentSiteModel.tenant_key == tenant_key,
+            DeploymentSiteModel.site_key == payload.site_key,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(409, "deployment site already registered")
+
+    site = DeploymentSiteModel(
+        tenant_key=tenant_key,
+        site_key=payload.site_key,
+        display_name=payload.display_name,
+        region=payload.region,
+        role=payload.role,
+        status=payload.status,
+        rpo_seconds=payload.rpo_seconds,
+        rto_seconds=payload.rto_seconds,
+        created_by=actor.id,
+    )
+    db.add(site)
+    db.flush()
+
+    rpo_met = payload.replication_lag_seconds <= payload.rpo_seconds
+    rto_met = (
+        payload.last_restore_duration_seconds is not None
+        and payload.last_restore_duration_seconds <= payload.rto_seconds
+    )
+    health_summary = {
+        "status": payload.status,
+        "replication_lag_seconds": payload.replication_lag_seconds,
+        "last_restore_duration_seconds": payload.last_restore_duration_seconds,
+        "rpo_seconds": payload.rpo_seconds,
+        "rto_seconds": payload.rto_seconds,
+        "rpo_met": rpo_met,
+        "rto_met": rto_met,
+    }
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="platform.deployment_site.register",
+        purpose="platform_resilience",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "site_key": payload.site_key,
+            "rpo_met": rpo_met,
+            "rto_met": rto_met,
+        },
+        edits=[
+            {
+                "op": "register_deployment_site",
+                "tenant_key": tenant_key,
+                "site_key": payload.site_key,
+                "region": payload.region,
+                "role": payload.role,
+            }
+        ],
+        simulation={"health": health_summary},
+        status="recorded",
+    )
+    health = DeploymentHealthEvidenceModel(
+        tenant_key=tenant_key,
+        site_id=site.id,
+        site_key=payload.site_key,
+        status=payload.status,
+        replication_lag_seconds=payload.replication_lag_seconds,
+        last_restore_duration_seconds=payload.last_restore_duration_seconds,
+        rpo_seconds=payload.rpo_seconds,
+        rto_seconds=payload.rto_seconds,
+        rpo_met=rpo_met,
+        rto_met=rto_met,
+        evidence=payload.evidence,
+        recorded_by=actor.id,
+        audit_id=audit.id,
+    )
+    db.add(health)
+    db.commit()
+    db.refresh(site)
+    db.refresh(health)
+    return _deployment_site_out(site, health)
+
+
+@router.get("/platform/tenants/{tenant_key}/deployment-sites")
+def list_deployment_sites(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    sites = (
+        db.execute(
+            select(DeploymentSiteModel)
+            .where(DeploymentSiteModel.tenant_key == tenant_key)
+            .order_by(DeploymentSiteModel.site_key)
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "tenant_key": tenant_key,
+        "sites": [_deployment_site_out(site, _latest_deployment_health(db, site.id)) for site in sites],
+    }
 
 
 def _installed_package_or_404(db: Session, tenant_key: str, package_name: str, actor: Actor) -> OntologyPackageModel:

@@ -213,6 +213,70 @@ class OntologySchemaChangeModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class DeploymentSiteModel(Base):
+    __tablename__ = "deployment_site"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "site_key", name="uq_deployment_site_tenant_site"),
+        CheckConstraint("role IN ('primary', 'secondary', 'edge', 'audit')", name="ck_deployment_site_role"),
+        CheckConstraint(
+            "status IN ('planned', 'healthy', 'degraded', 'unreachable', 'draining')",
+            name="ck_deployment_site_status",
+        ),
+        CheckConstraint("rpo_seconds >= 0", name="ck_deployment_site_rpo_nonnegative"),
+        CheckConstraint("rto_seconds >= 0", name="ck_deployment_site_rto_nonnegative"),
+        Index("ix_deployment_site_tenant_role", "tenant_key", "role"),
+        Index("ix_deployment_site_tenant_status", "tenant_key", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    site_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    region: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    rpo_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    rto_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class DeploymentHealthEvidenceModel(Base):
+    __tablename__ = "deployment_health_evidence"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('planned', 'healthy', 'degraded', 'unreachable', 'draining')",
+            name="ck_deployment_health_status",
+        ),
+        CheckConstraint("replication_lag_seconds >= 0", name="ck_deployment_health_replication_lag_nonnegative"),
+        CheckConstraint(
+            "last_restore_duration_seconds IS NULL OR last_restore_duration_seconds >= 0",
+            name="ck_deployment_health_restore_duration_nonnegative",
+        ),
+        Index("ix_deployment_health_site_observed", "site_id", "observed_at"),
+        Index("ix_deployment_health_tenant_observed", "tenant_key", "observed_at"),
+        Index("ix_deployment_health_audit_id", "audit_id"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    site_id: Mapped[int] = mapped_column(ForeignKey("deployment_site.id"), nullable=False)
+    site_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    observed_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    replication_lag_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    last_restore_duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rpo_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    rto_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    rpo_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    rto_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
+
+
 class PolicyBindingModel(Base):
     __tablename__ = "policy_binding"
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)

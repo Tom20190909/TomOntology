@@ -35,6 +35,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "tenant_membership",
         "ontology_branch",
         "ontology_schema_change",
+        "deployment_site",
+        "deployment_health_evidence",
         "object_type",
         "property_type",
         "link_type",
@@ -75,6 +77,10 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert "idempotency_key" in approval_columns
     ontology_branch_columns = {column["name"] for column in inspector.get_columns("ontology_branch")}
     assert "base_schema_versions" in ontology_branch_columns
+    deployment_site_columns = {column["name"] for column in inspector.get_columns("deployment_site")}
+    assert {"tenant_key", "site_key", "region", "role", "rpo_seconds", "rto_seconds"} <= deployment_site_columns
+    health_evidence_columns = {column["name"] for column in inspector.get_columns("deployment_health_evidence")}
+    assert {"site_id", "rpo_met", "rto_met", "audit_id"} <= health_evidence_columns
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "tenant_key" in object_projection_columns
@@ -380,6 +386,10 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "uq_approval_request_pending_idempotency_key" in rendered
     assert "uq_ontology_schema_change_unique_status" in rendered
     assert "ALTER TABLE ontology_branch ADD COLUMN base_schema_versions" in rendered
+    assert "CREATE TABLE deployment_site" in rendered
+    assert "CREATE TABLE deployment_health_evidence" in rendered
+    assert "REVOKE UPDATE, DELETE ON deployment_health_evidence FROM PUBLIC" in rendered
+    assert "CREATE TRIGGER deployment_health_evidence_no_update_delete" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:
