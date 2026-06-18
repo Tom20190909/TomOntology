@@ -12,11 +12,14 @@ from sqlalchemy.orm import Session
 from app.models import (
     ActionTypeModel,
     AgentToolBindingModel,
+    GraphLinkProjectionModel,
     LinkModel,
     LinkTypeModel,
     ObjectModel,
     ObjectTypeModel,
     OntologyPackageModel,
+    OutboxModel,
+    ProjectionCheckpointModel,
     PropertyTypeModel,
     TenantMembershipModel,
     TenantModel,
@@ -276,6 +279,7 @@ def seed(db: Session) -> None:
                 )
 
     if db.execute(select(ObjectModel.rid)).first():
+        _ensure_seed_graph_projection(db)
         db.commit()
         return  # instances already seeded
 
@@ -343,4 +347,63 @@ def seed(db: Session) -> None:
             LinkModel(from_rid="ri.riskfinding.rf1", link_type="aboutPerson", to_rid="ri.person.zhangwei"),
         ]
     )
+    db.flush()
+    _ensure_seed_graph_projection(db)
     db.commit()
+
+
+def _ensure_seed_graph_projection(db: Session) -> None:
+    links = db.execute(select(LinkModel).order_by(LinkModel.id)).scalars().all()
+    if not links:
+        return
+    outbox = (
+        db.execute(
+            select(OutboxModel)
+            .where(OutboxModel.topic == "seed.graph_projection")
+            .order_by(OutboxModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .one_or_none()
+    )
+    if outbox is None:
+        outbox = OutboxModel(topic="seed.graph_projection", payload={"source": "seed.access_risk"})
+        db.add(outbox)
+        db.flush()
+    for link in links:
+        from_obj = db.get(ObjectModel, link.from_rid)
+        to_obj = db.get(ObjectModel, link.to_rid)
+        if from_obj is None or to_obj is None or from_obj.tenant_key != to_obj.tenant_key:
+            continue
+        existing = (
+            db.execute(
+                select(GraphLinkProjectionModel).where(
+                    GraphLinkProjectionModel.from_rid == link.from_rid,
+                    GraphLinkProjectionModel.link_type == link.link_type,
+                    GraphLinkProjectionModel.to_rid == link.to_rid,
+                )
+            )
+            .scalars()
+            .one_or_none()
+        )
+        if existing is None:
+            db.add(
+                GraphLinkProjectionModel(
+                    tenant_key=from_obj.tenant_key,
+                    from_rid=link.from_rid,
+                    link_type=link.link_type,
+                    to_rid=link.to_rid,
+                    deleted=False,
+                    projected_outbox_id=outbox.id,
+                )
+            )
+        else:
+            existing.tenant_key = from_obj.tenant_key
+            existing.deleted = False
+            existing.projected_outbox_id = outbox.id
+    checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+    if checkpoint is None:
+        db.add(ProjectionCheckpointModel(name="graph_links", last_outbox_id=outbox.id, lag_seconds=0.0))
+    else:
+        checkpoint.last_outbox_id = max(checkpoint.last_outbox_id, outbox.id)
+        checkpoint.lag_seconds = 0.0

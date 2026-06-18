@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -32,7 +33,7 @@ from app.models import (
     AuditLogModel,
     EditLogModel,
     EntityResolutionCandidateModel,
-    LinkModel,
+    GraphLinkProjectionModel,
     ObjectModel,
     ObjectSetSubscriptionModel,
     ObjectTypeModel,
@@ -83,6 +84,13 @@ from app.schemas import (
 router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentActor = Annotated[Actor, Depends(current_actor)]
+
+
+@dataclass(frozen=True)
+class WorkbenchGraphLink:
+    from_rid: str
+    link_type: str
+    to_rid: str
 
 
 @router.get("/health")
@@ -1417,26 +1425,51 @@ def _visible_workbench_links(
     rid: str,
     actor: Actor,
     direction: Literal["outgoing", "incoming"],
-) -> list[LinkModel]:
+) -> list[WorkbenchGraphLink]:
     visibility_clause = policy.object_visibility_predicate(actor).to_sqlalchemy(db.get_bind().dialect.name)
     if visibility_clause is False:
         return []
+    visible_types = policy.tenant_visible_object_types(db, actor)
+    if not visible_types:
+        return []
     visibility_filter: Any = visibility_clause
-    root_clause = LinkModel.from_rid == rid if direction == "outgoing" else LinkModel.to_rid == rid
+    root_clause = (
+        GraphLinkProjectionModel.from_rid == rid if direction == "outgoing" else GraphLinkProjectionModel.to_rid == rid
+    )
     related_join = (
-        ObjectModel.rid == LinkModel.to_rid if direction == "outgoing" else ObjectModel.rid == LinkModel.from_rid
+        ObjectModel.rid == GraphLinkProjectionModel.to_rid
+        if direction == "outgoing"
+        else ObjectModel.rid == GraphLinkProjectionModel.from_rid
     )
     rows = (
         db.execute(
-            select(LinkModel)
+            select(
+                GraphLinkProjectionModel.from_rid,
+                GraphLinkProjectionModel.link_type,
+                GraphLinkProjectionModel.to_rid,
+            )
             .join(ObjectModel, related_join)
-            .where(root_clause, ObjectModel.deleted.is_(False), visibility_filter)
-            .order_by(LinkModel.id)
+            .where(
+                root_clause,
+                GraphLinkProjectionModel.tenant_key == actor.tenant_id,
+                GraphLinkProjectionModel.deleted.is_(False),
+                ObjectModel.deleted.is_(False),
+                ObjectModel.type.in_(visible_types),
+                visibility_filter,
+            )
+            .order_by(GraphLinkProjectionModel.id)
         )
-        .scalars()
+        .mappings()
         .all()
     )
-    return list(rows)
+    return [
+        WorkbenchGraphLink(
+            from_rid=str(row["from_rid"]),
+            link_type=str(row["link_type"]),
+            to_rid=str(row["to_rid"]),
+        )
+        for row in rows
+    ]
 
 
 def _visible_workbench_relationships(db: Session, rid: str, actor: Actor) -> dict[str, dict[str, list[dict[str, Any]]]]:

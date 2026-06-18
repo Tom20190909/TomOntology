@@ -203,6 +203,7 @@
 - ObjectSet traversal now fails closed when graph projection lag exceeds the traversal gate, returning no stale edges and recording blocked plan evidence instead of falling back to `obj_link`.
 - ObjectSet traversal plan evidence now includes per-traversal latency, SLO threshold, and SLO pass/fail status.
 - Graph traversal scale indexes now cover tenant-scoped outgoing and incoming projection lookups, with Alembic upgrade/downgrade and PostgreSQL dry-run coverage.
+- Workbench relationship and graph helpers now read `graph_link_projection` for outgoing/incoming links; seed data backfills graph projection rows for direct scaffold links.
 
 ## Working Rules
 

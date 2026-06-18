@@ -4,9 +4,11 @@ import datetime as dt
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
-from app.db import SessionLocal, init_db
+from app.api.deps import USERS
+from app.api.routes import _visible_workbench_links
+from app.db import SessionLocal, engine, init_db
 from app.models import GraphLinkProjectionModel, ObjectModel, OutboxModel, ProjectionCheckpointModel
 from app.seed.access_risk import seed
 from tests.test_smoke import BOB, client
@@ -139,3 +141,26 @@ def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate
     assert traversal["projection_lag_seconds"] == 9999.0
     assert traversal["projection_lag_limit_seconds"] > 0
     assert traversal["traversal_latency_ms"] >= 0
+
+
+def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> None:
+    person_rid = f"ri.person.graph_workbench.{uuid.uuid4().hex[:8]}"
+    email = f"graph-workbench-{uuid.uuid4().hex[:8]}@example.test"
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
+    statements: list[str] = []
+
+    def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+        statements.append(str(statement))
+
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        with SessionLocal() as db:
+            outgoing = _visible_workbench_links(db, person_rid, USERS["bob"], "outgoing")
+            incoming = _visible_workbench_links(db, "ri.asset.crm", USERS["bob"], "incoming")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert any(link.to_rid == "ri.asset.crm" for link in outgoing)
+    assert any(link.from_rid == person_rid for link in incoming)
+    assert any("graph_link_projection" in statement for statement in statements)
+    assert all("obj_link" not in statement for statement in statements)

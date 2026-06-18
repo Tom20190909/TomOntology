@@ -5,7 +5,7 @@ from sqlalchemy import event, select
 from app.core import edit_engine
 from app.core.edits import modify
 from app.db import SessionLocal, engine
-from app.models import LinkModel
+from app.models import GraphLinkProjectionModel, LinkModel, OutboxModel, ProjectionCheckpointModel
 from tests.test_smoke import ALICE, BOB, client
 
 
@@ -26,7 +26,41 @@ def _ensure_zhangwei_crm_link() -> None:
                     to_rid="ri.asset.crm",
                 )
             )
-            db.commit()
+        outbox = OutboxModel(topic="test.workbench.graph_projection", payload={"test": "zhangwei-crm"})
+        db.add(outbox)
+        db.flush()
+        projection = (
+            db.execute(
+                select(GraphLinkProjectionModel).where(
+                    GraphLinkProjectionModel.from_rid == "ri.person.zhangwei",
+                    GraphLinkProjectionModel.link_type == "accessedAsset",
+                    GraphLinkProjectionModel.to_rid == "ri.asset.crm",
+                )
+            )
+            .scalars()
+            .one_or_none()
+        )
+        if projection is None:
+            db.add(
+                GraphLinkProjectionModel(
+                    tenant_key="default",
+                    from_rid="ri.person.zhangwei",
+                    link_type="accessedAsset",
+                    to_rid="ri.asset.crm",
+                    deleted=False,
+                    projected_outbox_id=outbox.id,
+                )
+            )
+        else:
+            projection.deleted = False
+            projection.projected_outbox_id = outbox.id
+        checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
+        if checkpoint is None:
+            db.add(ProjectionCheckpointModel(name="graph_links", last_outbox_id=outbox.id, lag_seconds=0.0))
+        else:
+            checkpoint.lag_seconds = 0.0
+            checkpoint.last_outbox_id = max(checkpoint.last_outbox_id, outbox.id)
+        db.commit()
 
 
 def test_workbench_object_list_uses_objectset_policy() -> None:
