@@ -184,6 +184,7 @@
 - ER scoring now includes graph-context evidence from shared outgoing links and boosts calibrated confidence without crossing tenant boundaries.
 - `/entity-resolution/candidates` exposes calibrated candidates only when both sides are visible to the actor, with graph evidence targets redacted by policy.
 - Entity resolution now has an offline precision/recall eval gate covered by `make check`.
+- ER scoring now emits `same_as`, `possibly_same_as`, `conflicts_with`, and `supersedes` relation states from confidence, status-conflict, and supersession evidence.
 
 ## Working Rules
 

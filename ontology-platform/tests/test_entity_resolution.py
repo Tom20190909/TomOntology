@@ -306,11 +306,42 @@ def test_graph_context_evidence_boosts_identity_candidate_score() -> None:
         candidate = build_identity_candidate(db, "Person", left_rid, right_rid, properties, properties)
 
     assert round(candidate["confidence"], 2) == 0.95
+    assert candidate["relation"] == "same_as"
     assert candidate["features"]["shared_link_count"] == 0.1
     assert candidate["score_band"] == "auto"
     assert candidate["evidence"]["graph_context"]["shared_links"] == [
         {"link_type": "accessedAsset", "to_rid": "ri.asset.wiki"}
     ]
+
+
+def test_entity_resolution_scorer_outputs_conflict_and_supersedes_relations() -> None:
+    with SessionLocal() as db:
+        conflict = build_identity_candidate(
+            db,
+            "Person",
+            "ri.person.zhangwei",
+            "ri.person.lina",
+            {"email": "conflict@example.test", "department": "sales", "status": "active"},
+            {"email": "conflict@example.test", "department": "sales", "status": "terminated"},
+        )
+        supersedes = build_identity_candidate(
+            db,
+            "Person",
+            "ri.person.zhangwei",
+            "ri.person.lina",
+            {"email": "merge@example.test", "department": "sales", "status": "active"},
+            {
+                "email": "merge@example.test",
+                "department": "sales",
+                "status": "inactive",
+                "mergedInto": "ri.person.zhangwei",
+            },
+        )
+
+    assert conflict["relation"] == "conflicts_with"
+    assert conflict["score_band"] == "reject"
+    assert supersedes["relation"] == "supersedes"
+    assert supersedes["score_band"] == "auto"
 
 
 def test_merge_identity_action_supersedes_candidate_object_with_auditable_edits() -> None:
