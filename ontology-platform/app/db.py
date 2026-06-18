@@ -64,11 +64,21 @@ def _ensure_sqlite_fast_path_columns() -> None:
     if "entity_resolution_candidate" not in inspector.get_table_names():
         return
     columns = {column["name"] for column in inspector.get_columns("entity_resolution_candidate")}
+    statements = _sqlite_fast_path_column_statements(columns)
+    if not statements:
+        return
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
+
+
+def _sqlite_fast_path_column_statements(columns: set[str]) -> list[str]:
     statements = []
     if "relation" not in columns:
         statements.append(
             "ALTER TABLE entity_resolution_candidate "
-            "ADD COLUMN relation VARCHAR(32) NOT NULL DEFAULT 'possibly_same_as'"
+            "ADD COLUMN relation VARCHAR(32) NOT NULL DEFAULT 'possibly_same_as' "
+            "CHECK (relation IN ('same_as', 'possibly_same_as', 'conflicts_with', 'supersedes'))"
         )
     if "features" not in columns:
         statements.append("ALTER TABLE entity_resolution_candidate ADD COLUMN features JSON NOT NULL DEFAULT '{}'")
@@ -76,10 +86,8 @@ def _ensure_sqlite_fast_path_columns() -> None:
         statements.append("ALTER TABLE entity_resolution_candidate ADD COLUMN evidence JSON NOT NULL DEFAULT '{}'")
     if "score_band" not in columns:
         statements.append(
-            "ALTER TABLE entity_resolution_candidate ADD COLUMN score_band VARCHAR(32) NOT NULL DEFAULT 'review'"
+            "ALTER TABLE entity_resolution_candidate "
+            "ADD COLUMN score_band VARCHAR(32) NOT NULL DEFAULT 'review' "
+            "CHECK (score_band IN ('auto', 'review', 'reject'))"
         )
-    if not statements:
-        return
-    with engine.begin() as conn:
-        for statement in statements:
-            conn.execute(text(statement))
+    return statements

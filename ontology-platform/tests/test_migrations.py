@@ -7,6 +7,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
+from app.db import _sqlite_fast_path_column_statements
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -98,6 +100,15 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     command.downgrade(cfg, "base")
     inspector = inspect(engine)
     assert "obj" not in inspector.get_table_names()
+
+
+def test_sqlite_er_candidate_fast_path_adds_metadata_constraints() -> None:
+    statements = _sqlite_fast_path_column_statements(set())
+
+    relation_statement = next(statement for statement in statements if "ADD COLUMN relation" in statement)
+    score_band_statement = next(statement for statement in statements if "ADD COLUMN score_band" in statement)
+    assert "CHECK (relation IN ('same_as', 'possibly_same_as', 'conflicts_with', 'supersedes'))" in relation_statement
+    assert "CHECK (score_band IN ('auto', 'review', 'reject'))" in score_band_statement
 
 
 def test_audit_hash_migration_backfills_existing_rows(tmp_path: Path) -> None:
