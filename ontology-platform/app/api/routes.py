@@ -217,6 +217,18 @@ def _package_visibility_clause(column: Any, package_names: set[str]) -> Any:
     return column.is_(None)
 
 
+def _property_type_out(row: PropertyTypeModel) -> dict[str, Any]:
+    return {
+        "key": row.key,
+        "data_type": row.data_type,
+        "cardinality": row.cardinality,
+        "classification": row.classification,
+        "write_mode": row.write_mode,
+        "derived_expr": row.derived_expr,
+        "source_mapping": row.source_mapping,
+    }
+
+
 def _branch_out(branch: OntologyBranchModel) -> dict[str, Any]:
     return {
         "id": branch.id,
@@ -350,6 +362,38 @@ def _impact_for_schema_change(
     }
 
 
+_ALLOWED_PROPERTY_DATA_TYPES = {"string", "int", "float", "bool", "datetime"}
+_ALLOWED_PROPERTY_CLASSIFICATIONS = {"public", "internal", "confidential", "secret"}
+_ALLOWED_PROPERTY_WRITE_MODES = {"pipeline-backed", "action-backed", "derived"}
+
+
+def _property_fields_for_merge(change: OntologySchemaChangeModel) -> dict[str, Any]:
+    payload = change.payload if isinstance(change.payload, dict) else {}
+    data_type = str(payload.get("data_type", "string"))
+    classification = str(payload.get("classification", "internal"))
+    write_mode = str(payload.get("write_mode", "pipeline-backed"))
+    cardinality = str(payload.get("cardinality", "single"))
+    derived_expr = payload.get("derived_expr")
+
+    if data_type not in _ALLOWED_PROPERTY_DATA_TYPES:
+        raise HTTPException(409, f"unsupported property data_type: {data_type}")
+    if classification not in _ALLOWED_PROPERTY_CLASSIFICATIONS:
+        raise HTTPException(409, f"unsupported property classification: {classification}")
+    if write_mode not in _ALLOWED_PROPERTY_WRITE_MODES:
+        raise HTTPException(409, f"unsupported property write_mode: {write_mode}")
+    if write_mode == "derived" and not derived_expr:
+        raise HTTPException(409, "derived properties require derived_expr")
+
+    return {
+        "data_type": data_type,
+        "classification": classification,
+        "write_mode": write_mode,
+        "cardinality": cardinality,
+        "derived_expr": str(derived_expr) if derived_expr is not None else None,
+        "source_mapping": payload.get("source_mapping") if isinstance(payload.get("source_mapping"), dict) else None,
+    }
+
+
 @router.post(
     "/platform/tenants/{tenant_key}/packages/{package_name}/branches",
     status_code=status.HTTP_201_CREATED,
@@ -441,6 +485,78 @@ def propose_ontology_schema_change(
     return _schema_change_out(branch, change)
 
 
+@router.post("/platform/tenants/{tenant_key}/packages/{package_name}/branches/{branch_name}/merge")
+def merge_ontology_branch(
+    tenant_key: str,
+    package_name: str,
+    branch_name: str,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _require_tenant_admin(tenant_key, actor)
+    branch = _branch_or_404(db, tenant_key, package_name, branch_name, actor)
+    if branch.status != "open":
+        raise HTTPException(409, "ontology branch is not open")
+    changes = (
+        db.execute(
+            select(OntologySchemaChangeModel)
+            .where(
+                OntologySchemaChangeModel.branch_id == branch.id,
+                OntologySchemaChangeModel.status == "proposed",
+            )
+            .order_by(OntologySchemaChangeModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    if not changes:
+        raise HTTPException(409, "ontology branch has no proposed changes")
+    incompatible = [
+        change
+        for change in changes
+        if not isinstance(change.impact, dict) or change.impact.get("compatible") is not True
+    ]
+    if incompatible:
+        raise HTTPException(409, "ontology branch has incompatible schema changes")
+
+    applied_changes: list[OntologySchemaChangeModel] = []
+    phases: list[str] = []
+    for change in changes:
+        if change.change_type != "add_property" or change.phase != "expand" or change.property_key is None:
+            raise HTTPException(409, "only compatible expand add_property changes can be merged")
+        object_type = db.get(ObjectTypeModel, change.target_type)
+        if object_type is None or object_type.package != package_name:
+            raise HTTPException(409, "schema change target no longer belongs to ontology package")
+        existing_property = db.execute(
+            select(PropertyTypeModel).where(
+                PropertyTypeModel.object_type_key == change.target_type,
+                PropertyTypeModel.key == change.property_key,
+            )
+        ).scalar_one_or_none()
+        if existing_property is not None:
+            raise HTTPException(409, "schema change no longer compatible")
+        fields = _property_fields_for_merge(change)
+        db.add(PropertyTypeModel(object_type_key=change.target_type, key=change.property_key, **fields))
+        object_type.schema_ver += 1
+        change.status = "merged"
+        applied_changes.append(change)
+        if change.phase not in phases:
+            phases.append(change.phase)
+
+    branch.status = "merged"
+    branch.updated_at = dt.datetime.now(dt.UTC)
+    db.commit()
+    return {
+        "tenant_key": tenant_key,
+        "package_name": package_name,
+        "branch": branch.branch,
+        "status": branch.status,
+        "phases": phases,
+        "applied_changes": len(applied_changes),
+        "changes": [_schema_change_out(branch, change) for change in applied_changes],
+    }
+
+
 @router.get("/platform/tenants/{tenant_key}/ontology/object-types")
 def list_tenant_object_types(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
     _tenant_or_404(db, tenant_key, actor)
@@ -503,7 +619,19 @@ def get_object_type(key: str, db: DbSession, actor: CurrentActor) -> dict:
     r = db.get(ObjectTypeModel, key)
     if not r or not policy.tenant_can_use_package(db, actor, r.package):
         raise HTTPException(404, "object type not found")
-    return {"key": r.key, "displayName": r.display_name, **r.definition}
+    properties = (
+        db.execute(
+            select(PropertyTypeModel).where(PropertyTypeModel.object_type_key == key).order_by(PropertyTypeModel.key)
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "key": r.key,
+        "displayName": r.display_name,
+        **r.definition,
+        "properties": [_property_type_out(row) for row in properties],
+    }
 
 
 @router.get("/ontology/action-types")
