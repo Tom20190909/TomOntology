@@ -112,6 +112,37 @@ class AgentToolBindingModel(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class AgentAutonomyEvalGateModel(Base):
+    __tablename__ = "agent_autonomy_eval_gate"
+    __table_args__ = (
+        CheckConstraint("autonomy_tier IN ('T2', 'T3')", name="ck_agent_autonomy_eval_gate_tier"),
+        CheckConstraint("status IN ('passed', 'failed', 'revoked')", name="ck_agent_autonomy_eval_gate_status"),
+        Index(
+            "ix_agent_autonomy_eval_gate_lookup",
+            "tenant_key",
+            "autonomy_tier",
+            "scope",
+            "status",
+            "expires_at",
+        ),
+        Index("ix_agent_autonomy_eval_gate_audit_id", "audit_id"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    autonomy_tier: Mapped[str] = mapped_column(String(8), nullable=False)
+    scope: Mapped[str] = mapped_column(String(256), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    thresholds: Mapped[dict] = mapped_column(JSON, default=dict)
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class TenantModel(Base):
     __tablename__ = "tenant"
 

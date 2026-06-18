@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 from typing import Literal
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.ai.rag import search_contexts
 from app.core import action_runtime, policy
 from app.core.audit import write_audit
-from app.models import ActionTypeModel, AgentToolBindingModel, ApprovalRequestModel
+from app.models import ActionTypeModel, AgentAutonomyEvalGateModel, AgentToolBindingModel, ApprovalRequestModel
 from app.schemas import ActionInvoke, Actor, AgentInvokeOut, AgentInvokeRequest, OntologyRagContextOut
 
 AGENT_ACTION_KEY = "ai.agent.invoke"
@@ -33,6 +34,38 @@ def _draft_idempotency_key(actor: Actor, req: AgentInvokeRequest) -> str:
     }
     digest = hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
     return f"agent-draft:{digest[:32]}"
+
+
+def _autonomy_gate_scope(req: AgentInvokeRequest) -> str:
+    if req.action_key is not None:
+        return f"action:{req.action_key}"
+    base_type = req.base_type or "*"
+    return f"read:{base_type}"
+
+
+def _passing_autonomy_eval_gate(
+    db: Session,
+    *,
+    actor: Actor,
+    autonomy_tier: AutonomyTier,
+    scope: str,
+) -> AgentAutonomyEvalGateModel | None:
+    return (
+        db.execute(
+            select(AgentAutonomyEvalGateModel)
+            .where(
+                AgentAutonomyEvalGateModel.tenant_key == actor.tenant_id,
+                AgentAutonomyEvalGateModel.autonomy_tier == autonomy_tier,
+                AgentAutonomyEvalGateModel.scope == scope,
+                AgentAutonomyEvalGateModel.status == "passed",
+                AgentAutonomyEvalGateModel.expires_at > dt.datetime.now(dt.UTC),
+            )
+            .order_by(AgentAutonomyEvalGateModel.created_at.desc(), AgentAutonomyEvalGateModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .first()
+    )
 
 
 def _binding_for_action(db: Session, action_key: str) -> AgentToolBindingModel | None:
@@ -113,17 +146,27 @@ def _audit_agent_step(
     return audit.id
 
 
-def _deny(db: Session, actor: Actor, req: AgentInvokeRequest, reason: str) -> AgentInvokeOut:
+def _deny(
+    db: Session,
+    actor: Actor,
+    req: AgentInvokeRequest,
+    reason: str,
+    *,
+    decision_extra: dict | None = None,
+) -> AgentInvokeOut:
+    decision = {
+        "allowed": False,
+        "reason": reason,
+        "autonomy_tier": req.autonomy_tier,
+        **({"action_key": req.action_key} if req.action_key else {}),
+    }
+    if decision_extra:
+        decision.update(decision_extra)
     audit_id = _audit_agent_step(
         db,
         actor,
         req,
-        decision={
-            "allowed": False,
-            "reason": reason,
-            "autonomy_tier": req.autonomy_tier,
-            **({"action_key": req.action_key} if req.action_key else {}),
-        },
+        decision=decision,
         simulation={},
         status="denied",
     )
@@ -139,6 +182,19 @@ def _deny(db: Session, actor: Actor, req: AgentInvokeRequest, reason: str) -> Ag
 def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInvokeOut:
     if req.autonomy_tier == "T0" and req.action_key is not None:
         return _deny(db, actor, req, "T0 agents cannot draft or invoke actions")
+    if req.autonomy_tier == "T3":
+        gate_scope = _autonomy_gate_scope(req)
+        return _deny(
+            db,
+            actor,
+            req,
+            "T3 autonomy is not enabled until stronger eval evidence exists",
+            decision_extra={
+                "eval_gate_required": True,
+                "eval_gate_passed": False,
+                "eval_gate_scope": gate_scope,
+            },
+        )
 
     binding: AgentToolBindingModel | None = None
     action: ActionTypeModel | None = None
@@ -151,6 +207,21 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
             return _deny(db, actor, req, "actor lacks permission for this agent tool")
         if TIER_RANK[req.autonomy_tier] < TIER_RANK[str(binding.autonomy_tier)]:
             return _deny(db, actor, req, "requested autonomy tier is below the tool requirement")
+        if req.autonomy_tier == "T2":
+            gate_scope = _autonomy_gate_scope(req)
+            gate = _passing_autonomy_eval_gate(db, actor=actor, autonomy_tier=req.autonomy_tier, scope=gate_scope)
+            if gate is None:
+                return _deny(
+                    db,
+                    actor,
+                    req,
+                    "T2 action autonomy requires a passing autonomy eval gate",
+                    decision_extra={
+                        "eval_gate_required": True,
+                        "eval_gate_passed": False,
+                        "eval_gate_scope": gate_scope,
+                    },
+                )
 
     contexts = search_contexts(db, actor, req.task, req.base_type, req.pipeline, req.limit)
     context_rids = [str(context["rid"]) for context in contexts]

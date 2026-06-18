@@ -243,6 +243,8 @@
 ### P6.6 Increment Notes
 
 - Planned order: persisted autonomy eval gate records -> T2 bounded automatic execution controls -> T3 fail-closed until stronger eval evidence exists -> independent safety review.
+- RED tests added for persisted autonomy eval gate DDL plus T2/T3 fail-closed behavior before RAG/action preview when no passing gate exists.
+- Persisted autonomy eval gate schema is in place; T2 action autonomy now denies before RAG/action preview unless a same-tenant passed gate exists, and T3 remains fail-closed.
 
 ## Working Rules
 

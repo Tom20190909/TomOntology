@@ -67,6 +67,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "workbench_comment",
         "alert_event",
         "agent_tool_binding",
+        "agent_autonomy_eval_gate",
         "ontology_vector_projection",
     } <= tables
 
@@ -148,6 +149,20 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
     approval_indexes = inspector.get_indexes("approval_request")
     assert any(index["unique"] and "pending_idempotency" in index["name"] for index in approval_indexes)
+    autonomy_gate_columns = {column["name"] for column in inspector.get_columns("agent_autonomy_eval_gate")}
+    assert {
+        "tenant_key",
+        "autonomy_tier",
+        "scope",
+        "status",
+        "thresholds",
+        "metrics",
+        "evidence_hash",
+        "expires_at",
+        "audit_id",
+    } <= autonomy_gate_columns
+    autonomy_gate_indexes = {index["name"] for index in inspector.get_indexes("agent_autonomy_eval_gate")}
+    assert "ix_agent_autonomy_eval_gate_lookup" in autonomy_gate_indexes
     branch_change_constraints = inspector.get_unique_constraints("ontology_schema_change")
     assert any(
         constraint["name"] == "uq_ontology_schema_change_unique_status" for constraint in branch_change_constraints
@@ -457,6 +472,12 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ALTER TABLE deployment_health_evidence ADD COLUMN evidence_hash" in rendered
     assert "ALTER TABLE deployment_recovery_run ADD COLUMN evidence_hash" in rendered
     assert "ALTER TABLE compliance_evidence_bundle ADD COLUMN evidence_hash" in rendered
+    assert "CREATE TABLE agent_autonomy_eval_gate" in rendered
+    assert "ck_agent_autonomy_eval_gate_tier" in rendered
+    assert "ck_agent_autonomy_eval_gate_status" in rendered
+    assert "ix_agent_autonomy_eval_gate_lookup" in rendered
+    assert "REVOKE UPDATE, DELETE ON agent_autonomy_eval_gate FROM PUBLIC" in rendered
+    assert "ALTER TABLE agent_autonomy_eval_gate ENABLE ROW LEVEL SECURITY" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:
