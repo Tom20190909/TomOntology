@@ -1,7 +1,7 @@
 """Record ontology branch base schema versions.
 
-Revision ID: 0026_ontology_branch_base_schema_versions
-Revises: 0025_ontology_branch_change_uniqueness
+Revision ID: 0026_branch_base_versions
+Revises: 0025_branch_change_unique
 Create Date: 2026-06-18
 """
 
@@ -10,8 +10,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0026_ontology_branch_base_schema_versions"
-down_revision = "0025_ontology_branch_change_uniqueness"
+revision = "0026_branch_base_versions"
+down_revision = "0025_branch_change_unique"
 branch_labels = None
 depends_on = None
 

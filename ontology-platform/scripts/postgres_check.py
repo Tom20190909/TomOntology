@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
-from alembic import command as alembic_command
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import Session
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.api.deps import USERS
-from app.core import policy
-from app.db import _alembic_config
-from app.seed.access_risk import seed
+from alembic import command as alembic_command  # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from app.api.deps import USERS  # noqa: E402
+from app.core import policy  # noqa: E402
+from app.db import _alembic_config  # noqa: E402
+from app.seed.access_risk import seed  # noqa: E402
 
 POSTGRES_CHECK_DATABASE_URL = "POSTGRES_CHECK_DATABASE_URL"
 

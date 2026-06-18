@@ -1,7 +1,7 @@
 """Add deployment recovery run evidence.
 
 Revision ID: 0031_deployment_recovery_runs
-Revises: 0030_deployment_resilience_evidence
+Revises: 0030_resilience_evidence
 Create Date: 2026-06-18
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0031_deployment_recovery_runs"
-down_revision = "0030_deployment_resilience_evidence"
+down_revision = "0030_resilience_evidence"
 branch_labels = None
 depends_on = None
 

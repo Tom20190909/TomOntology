@@ -41,6 +41,17 @@ def test_init_db_uses_alembic_for_postgresql(monkeypatch) -> None:
     assert cfg.get_main_option("sqlalchemy.url") == "postgresql+psycopg://ontology:ontology@localhost:5432/ontology"
 
 
+def test_alembic_config_accepts_percent_encoded_database_url() -> None:
+    database_url = (
+        "postgresql+psycopg://ontology:ontology@localhost:5432/ontology"
+        "?options=-csearch_path%3Dontology_check%2Cpublic"
+    )
+
+    cfg = db._alembic_config(database_url)
+
+    assert cfg.get_main_option("sqlalchemy.url") == database_url
+
+
 def test_init_db_rejects_sqlite_in_production(monkeypatch) -> None:
     monkeypatch.setattr(db, "engine", create_engine("sqlite:///:memory:"))
     monkeypatch.setattr(db.settings, "app_env", "production")

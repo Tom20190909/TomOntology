@@ -99,6 +99,13 @@ def test_policy_context_sets_postgres_rls_gucs() -> None:
     policy.install_database_policy_context(db, USERS["bob"])
 
     assert db.execute.call_count == 4
+    statements = [str(call.args[0]) for call in db.execute.call_args_list]
+    assert statements == [
+        "SELECT set_config('app.tenant_key', :tenant_key, true)",
+        "SELECT set_config('app.clearance', :clearance, true)",
+        "SELECT set_config('app.compartments', :compartments, true)",
+        "SELECT set_config('app.object_types', :object_types, true)",
+    ]
     first_params = db.execute.call_args_list[0].args[1]
     second_params = db.execute.call_args_list[1].args[1]
     third_params = db.execute.call_args_list[2].args[1]

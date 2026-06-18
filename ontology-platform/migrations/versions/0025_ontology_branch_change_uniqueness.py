@@ -1,6 +1,6 @@
 """Constrain duplicate ontology branch schema changes.
 
-Revision ID: 0025_ontology_branch_change_uniqueness
+Revision ID: 0025_branch_change_unique
 Revises: 0024_ontology_branch_changes
 Create Date: 2026-06-18
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0025_ontology_branch_change_uniqueness"
+revision = "0025_branch_change_unique"
 down_revision = "0024_ontology_branch_changes"
 branch_labels = None
 depends_on = None

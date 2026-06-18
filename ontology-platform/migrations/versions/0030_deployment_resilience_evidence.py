@@ -1,7 +1,7 @@
 """Add deployment resilience evidence.
 
-Revision ID: 0030_deployment_resilience_evidence
-Revises: 0029_workbench_graph_projection_indexes
+Revision ID: 0030_resilience_evidence
+Revises: 0029_workbench_graph_indexes
 Create Date: 2026-06-18
 """
 
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0030_deployment_resilience_evidence"
-down_revision = "0029_workbench_graph_projection_indexes"
+revision = "0030_resilience_evidence"
+down_revision = "0029_workbench_graph_indexes"
 branch_labels = None
 depends_on = None
 

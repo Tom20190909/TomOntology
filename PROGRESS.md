@@ -309,6 +309,7 @@
 - H4 completion: `current_actor` now rejects production requests with `production actor resolver is not configured`; local demo headers remain available, and the JDBC production secret test now exercises the connector directly after local source setup.
 - H5 RED tests added: CI must expose sqlite fast path, PostgreSQL migration dry-run, and SQLite migration up/down matrix targets; README must document deployment readiness commands and env vars.
 - H5 completion: GitHub Actions now runs a readiness matrix for `make check`, `make alembic-dry-run`, and Alembic SQLite upgrade/downgrade; README documents `APP_ENV=production`, PostgreSQL `DATABASE_URL`, `POSTGRES_CHECK_DATABASE_URL`, and validation expectations.
+- Live PostgreSQL/RLS follow-up: using the PostgreSQL URL from `F:\Soft\Palantir\ontology-platform\.env` exposed real PostgreSQL issues and fixes: direct script import path, percent-encoded Alembic URLs, Alembic revision ids longer than PostgreSQL's default version table width, and parameterized GUC setup. An isolated-schema migration now reaches head, but the final RLS proof cannot pass with that URL because its role has `rolbypassrls=true`; a non-BYPASSRLS runtime URL is required for the final RLS assertion.
 
 ### Post-Phase-6 Hardening Review
 

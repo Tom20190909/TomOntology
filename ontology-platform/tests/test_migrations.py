@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from alembic import command
@@ -350,7 +351,7 @@ def test_projection_security_token_migration_backfills_existing_rows(tmp_path: P
     cfg = _alembic_config(database_url)
     engine = create_engine(database_url)
 
-    command.upgrade(cfg, "0010_projection_property_classifications")
+    command.upgrade(cfg, "0010_projection_prop_classes")
     with engine.begin() as conn:
         conn.execute(text("INSERT INTO object_type (key, display_name, definition) VALUES ('Asset', 'Asset', '{}')"))
         conn.execute(
@@ -410,6 +411,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE INDEX ix_obj_properties_gin ON obj USING gin" in rendered
     assert "CREATE UNIQUE INDEX uq_edit_log_idempotency_key" in rendered
     assert "ALTER TABLE obj ENABLE ROW LEVEL SECURITY" in rendered
+    assert "ALTER TABLE obj FORCE ROW LEVEL SECURITY" in rendered
     assert "current_setting('app.clearance', true)" in rendered
     assert "current_setting('app.tenant_key', true)" in rendered
     assert "CREATE INDEX ix_obj_tenant_type ON obj (tenant_key, type)" in rendered
@@ -510,5 +512,17 @@ def test_initial_migration_contains_postgres_production_ddl() -> None:
 
     assert 'postgresql_using="gin"' in migration_sql
     assert "ALTER TABLE obj ENABLE ROW LEVEL SECURITY" in migration_sql
+    assert "ALTER TABLE obj FORCE ROW LEVEL SECURITY" in migration_sql
     assert "CREATE POLICY obj_visibility" in migration_sql
     assert "REVOKE UPDATE, DELETE ON audit_log" in migration_sql
+
+
+def test_alembic_revision_ids_fit_postgres_version_table() -> None:
+    revision_pattern = re.compile(r'^(?:revision|down_revision)\s*=\s*"([^"]+)"$', re.MULTILINE)
+    oversized: list[str] = []
+    for migration in (PROJECT_ROOT / "migrations" / "versions").glob("*.py"):
+        for revision in revision_pattern.findall(migration.read_text(encoding="utf-8")):
+            if len(revision) > 32:
+                oversized.append(f"{migration.name}:{revision}")
+
+    assert oversized == []

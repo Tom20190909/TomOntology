@@ -1,7 +1,7 @@
 """Add projection security tokens.
 
 Revision ID: 0011_projection_security_tokens
-Revises: 0010_projection_property_classifications
+Revises: 0010_projection_prop_classes
 Create Date: 2026-06-17
 """
 
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0011_projection_security_tokens"
-down_revision = "0010_projection_property_classifications"
+down_revision = "0010_projection_prop_classes"
 branch_labels = None
 depends_on = None
 

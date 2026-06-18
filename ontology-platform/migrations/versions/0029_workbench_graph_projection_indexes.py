@@ -1,7 +1,7 @@
 """Add workbench graph projection indexes.
 
-Revision ID: 0029_workbench_graph_projection_indexes
-Revises: 0028_graph_traversal_scale_indexes
+Revision ID: 0029_workbench_graph_indexes
+Revises: 0028_graph_scale_indexes
 Create Date: 2026-06-18
 """
 
@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0029_workbench_graph_projection_indexes"
-down_revision = "0028_graph_traversal_scale_indexes"
+revision = "0029_workbench_graph_indexes"
+down_revision = "0028_graph_scale_indexes"
 branch_labels = None
 depends_on = None
 

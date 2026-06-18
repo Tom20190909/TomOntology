@@ -1,7 +1,7 @@
 """Add graph traversal scale indexes.
 
-Revision ID: 0028_graph_traversal_scale_indexes
-Revises: 0027_er_candidate_evidence_metadata
+Revision ID: 0028_graph_scale_indexes
+Revises: 0027_er_evidence_meta
 Create Date: 2026-06-18
 """
 
@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0028_graph_traversal_scale_indexes"
-down_revision = "0027_er_candidate_evidence_metadata"
+revision = "0028_graph_scale_indexes"
+down_revision = "0027_er_evidence_meta"
 branch_labels = None
 depends_on = None
 

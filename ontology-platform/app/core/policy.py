@@ -305,14 +305,14 @@ def install_database_policy_context(db: Session, actor: Actor) -> None:
     """Inject actor markings for PostgreSQL RLS policies."""
     if db.get_bind().dialect.name != "postgresql":
         return
-    db.execute(text("SET LOCAL app.tenant_key = :tenant_key"), {"tenant_key": actor.tenant_id})
-    db.execute(text("SET LOCAL app.clearance = :clearance"), {"clearance": str(_rank(actor.clearance))})
+    db.execute(text("SELECT set_config('app.tenant_key', :tenant_key, true)"), {"tenant_key": actor.tenant_id})
+    db.execute(text("SELECT set_config('app.clearance', :clearance, true)"), {"clearance": str(_rank(actor.clearance))})
     db.execute(
-        text("SET LOCAL app.compartments = :compartments"),
+        text("SELECT set_config('app.compartments', :compartments, true)"),
         {"compartments": json.dumps(sorted(actor.compartments))},
     )
     db.execute(
-        text("SET LOCAL app.object_types = :object_types"),
+        text("SELECT set_config('app.object_types', :object_types, true)"),
         {"object_types": json.dumps(_database_object_type_grants(actor))},
     )
 

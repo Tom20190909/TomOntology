@@ -1,7 +1,7 @@
 """Add ER candidate evidence metadata.
 
-Revision ID: 0027_er_candidate_evidence_metadata
-Revises: 0026_ontology_branch_base_schema_versions
+Revision ID: 0027_er_evidence_meta
+Revises: 0026_branch_base_versions
 Create Date: 2026-06-18
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0027_er_candidate_evidence_metadata"
-down_revision = "0026_ontology_branch_base_schema_versions"
+revision = "0027_er_evidence_meta"
+down_revision = "0026_branch_base_versions"
 branch_labels = None
 depends_on = None
 

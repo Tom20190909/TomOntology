@@ -1,6 +1,6 @@
 """Add projection property classifications.
 
-Revision ID: 0010_projection_property_classifications
+Revision ID: 0010_projection_prop_classes
 Revises: 0009_mapping_spec_registry
 Create Date: 2026-06-17
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0010_projection_property_classifications"
+revision = "0010_projection_prop_classes"
 down_revision = "0009_mapping_spec_registry"
 branch_labels = None
 depends_on = None

@@ -196,6 +196,7 @@ def upgrade() -> None:
             """
         )
         op.execute("ALTER TABLE obj ENABLE ROW LEVEL SECURITY")
+        op.execute("ALTER TABLE obj FORCE ROW LEVEL SECURITY")
         op.execute(
             """
             CREATE POLICY obj_visibility ON obj
