@@ -85,6 +85,9 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert "tenant_key" in vector_projection_columns
     graph_projection_columns = {column["name"] for column in inspector.get_columns("graph_link_projection")}
     assert "tenant_key" in graph_projection_columns
+    graph_indexes = {index["name"] for index in inspector.get_indexes("graph_link_projection")}
+    assert "ix_graph_link_projection_tenant_from_type_deleted" in graph_indexes
+    assert "ix_graph_link_projection_tenant_to_type_deleted" in graph_indexes
     er_candidate_columns = {column["name"] for column in inspector.get_columns("entity_resolution_candidate")}
     assert {"relation", "features", "evidence", "score_band"} <= er_candidate_columns
 
@@ -367,6 +370,8 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ix_object_search_projection_tenant_type" in rendered
     assert "ix_ontology_vector_projection_tenant_type" in rendered
     assert "ix_graph_link_projection_tenant_type" in rendered
+    assert "ix_graph_link_projection_tenant_from_type_deleted" in rendered
+    assert "ix_graph_link_projection_tenant_to_type_deleted" in rendered
     assert "ALTER TABLE approval_request ADD COLUMN idempotency_key" in rendered
     assert "uq_approval_request_pending_idempotency_key" in rendered
     assert "uq_ontology_schema_change_unique_status" in rendered

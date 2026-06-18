@@ -202,6 +202,7 @@
 - ObjectSet `searchAround`/`pivotTo` traversal now reads `graph_link_projection` with target visibility predicates pushed into the projection join and returns policy-safe traversal plan evidence.
 - ObjectSet traversal now fails closed when graph projection lag exceeds the traversal gate, returning no stale edges and recording blocked plan evidence instead of falling back to `obj_link`.
 - ObjectSet traversal plan evidence now includes per-traversal latency, SLO threshold, and SLO pass/fail status.
+- Graph traversal scale indexes now cover tenant-scoped outgoing and incoming projection lookups, with Alembic upgrade/downgrade and PostgreSQL dry-run coverage.
 
 ## Working Rules
 
