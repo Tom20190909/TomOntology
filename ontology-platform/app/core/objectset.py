@@ -23,6 +23,7 @@ from app.schemas import Actor, ObjectOut, ObjectSetOp, ObjectSetResult
 ObjectSetItem = dict[str, Any]
 GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS = 300.0
 GRAPH_TRAVERSAL_LATENCY_SLO_MS = 1000.0
+GRAPH_TRAVERSAL_DEFAULT_EDGE_LIMIT = 1000
 
 
 def _property_classifications(db: Session, object_type: str) -> dict[str, str]:
@@ -343,6 +344,7 @@ def _apply_traverse(
 ) -> tuple[list[ObjectSetItem], dict[str, Any]]:
     """searchAround / pivotTo: follow a link to a new set of objects (deduped)."""
     started = time.perf_counter()
+    edge_limit = _graph_traversal_edge_limit(args)
     link_type = args.get("linkType")
     if not isinstance(link_type, str):
         return [], _traversal_plan(
@@ -353,6 +355,7 @@ def _apply_traverse(
             0,
             _graph_projection_lag_seconds(db),
             _elapsed_ms(started),
+            edge_limit,
         )
     input_rids = [str(item["rid"]) for item in items]
     if not input_rids:
@@ -364,6 +367,7 @@ def _apply_traverse(
             0,
             _graph_projection_lag_seconds(db),
             _elapsed_ms(started),
+            edge_limit,
         )
     projection_lag_seconds = _graph_projection_lag_seconds(db)
     if projection_lag_seconds > GRAPH_TRAVERSAL_LAG_LIMIT_SECONDS:
@@ -375,6 +379,7 @@ def _apply_traverse(
             0,
             projection_lag_seconds,
             _elapsed_ms(started),
+            edge_limit,
             blocked=True,
             block_reason="projection_lag_exceeded",
         )
@@ -389,6 +394,7 @@ def _apply_traverse(
             0,
             projection_lag_seconds,
             _elapsed_ms(started),
+            edge_limit,
         )
     visibility_filter: Any = visibility_clause
     rows = (
@@ -412,10 +418,13 @@ def _apply_traverse(
                 visibility_filter,
             )
             .order_by(GraphLinkProjectionModel.id)
+            .limit(edge_limit + 1)
         )
         .mappings()
         .all()
     )
+    truncated = len(rows) > edge_limit
+    rows = rows[:edge_limit]
     targets_by_from: dict[str, list[ObjectSetItem]] = {}
     for row in rows:
         targets_by_from.setdefault(str(row["from_rid"]), []).append(_item_from_row(dict(row)))
@@ -436,6 +445,8 @@ def _apply_traverse(
         len(result),
         projection_lag_seconds,
         _elapsed_ms(started),
+        edge_limit,
+        truncated=truncated,
     )
 
 
@@ -454,8 +465,10 @@ def _traversal_plan(
     visible_count: int,
     projection_lag_seconds: float,
     traversal_latency_ms: float,
+    edge_limit: int,
     blocked: bool = False,
     block_reason: str | None = None,
+    truncated: bool = False,
 ) -> dict[str, Any]:
     plan: dict[str, Any] = {
         "source": source,
@@ -468,6 +481,8 @@ def _traversal_plan(
         "traversal_latency_ms": traversal_latency_ms,
         "latency_slo_ms": GRAPH_TRAVERSAL_LATENCY_SLO_MS,
         "latency_slo_met": traversal_latency_ms <= GRAPH_TRAVERSAL_LATENCY_SLO_MS,
+        "edge_limit": edge_limit,
+        "truncated": truncated,
         "blocked": blocked,
     }
     if block_reason is not None:
@@ -477,6 +492,13 @@ def _traversal_plan(
 
 def _elapsed_ms(started: float) -> float:
     return round(max(0.0, (time.perf_counter() - started) * 1000.0), 3)
+
+
+def _graph_traversal_edge_limit(args: dict) -> int:
+    raw_limit = args.get("maxEdges", GRAPH_TRAVERSAL_DEFAULT_EDGE_LIMIT)
+    if not isinstance(raw_limit, int) or isinstance(raw_limit, bool):
+        return GRAPH_TRAVERSAL_DEFAULT_EDGE_LIMIT
+    return max(1, min(raw_limit, GRAPH_TRAVERSAL_DEFAULT_EDGE_LIMIT))
 
 
 def _visible_stored_properties(

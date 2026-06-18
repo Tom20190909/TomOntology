@@ -204,6 +204,7 @@
 - ObjectSet traversal plan evidence now includes per-traversal latency, SLO threshold, and SLO pass/fail status.
 - Graph traversal scale indexes now cover tenant-scoped outgoing and incoming projection lookups, with Alembic upgrade/downgrade and PostgreSQL dry-run coverage.
 - Workbench relationship and graph helpers now read `graph_link_projection` for outgoing/incoming links; seed data backfills graph projection rows for direct scaffold links.
+- ObjectSet traversal now enforces a bounded fanout gate via `maxEdges`, records edge limits and truncation in plan evidence, and keeps hidden edges out of counts.
 
 ## Working Rules
 

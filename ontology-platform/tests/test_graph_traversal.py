@@ -143,6 +143,31 @@ def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate
     assert traversal["traversal_latency_ms"] >= 0
 
 
+def test_objectset_traversal_applies_caller_fanout_gate() -> None:
+    person_rid = f"ri.person.graph_traversal_fanout.{uuid.uuid4().hex[:8]}"
+    email = f"graph-traversal-fanout-{uuid.uuid4().hex[:8]}@example.test"
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
+    _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.wiki", email)
+
+    body = {
+        "base_type": "Person",
+        "pipeline": [
+            {"op": "filter", "args": {"property": "email", "operator": "eq", "value": email}},
+            {"op": "searchAround", "args": {"linkType": "accessedAsset", "maxEdges": 1}},
+        ],
+    }
+    response = client.post("/objectsets/query", json=body, headers=BOB)
+
+    assert response.status_code == 200
+    payload = response.json()
+    traversal = payload["plan"]["traversals"][0]
+    assert len(payload["objects"]) == 1
+    assert traversal["edge_limit"] == 1
+    assert traversal["edge_count"] == 1
+    assert traversal["visible_count"] == 1
+    assert traversal["truncated"] is True
+
+
 def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> None:
     person_rid = f"ri.person.graph_workbench.{uuid.uuid4().hex[:8]}"
     email = f"graph-workbench-{uuid.uuid4().hex[:8]}@example.test"
