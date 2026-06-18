@@ -144,7 +144,7 @@
 | P6.2 Branch development, impact analysis, and expand-migrate-contract merge | done | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Done: branch proposals, impact analysis, safe EMC merge, rollback/abandon, audit proof, drift/idempotency guards |
 | P6.3 Advanced entity resolution with probabilistic and graph context | done | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Done: calibrated ER candidates carry evidence, score bands, four relation states, policy-gated APIs, and scorer-backed eval gates |
 | P6.4 Large-scale graph projections and traversal gates | done | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Done: ObjectSet, Workbench, object links, and derived risk graph reads use graph projections with fail-closed freshness/fanout gates and traversal evidence |
-| P6.5 Federated deployment, disaster recovery, and compliance evidence | todo | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start after core platform metadata stabilizes |
+| P6.5 Federated deployment, disaster recovery, and compliance evidence | doing | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start with federated deployment site registry and health evidence |
 | P6.6 T2/T3 AI autonomy eval gates | todo | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start only after platform governance and safety evidence are in place |
 
 ### P6.1 Completion Notes
@@ -218,6 +218,10 @@
 - Alembic migrations 0028 and 0029 add tenant-scoped graph projection indexes for typed traversal and Workbench full relationship scans, with downgrade and PostgreSQL dry-run coverage.
 - Independent review findings closed: missing/stale checkpoint fail-open, unsafe seed backfill/checkpoint mutation, partial fanout results, raw-link object/derived-risk surfaces, and missing Workbench projection indexes.
 - Next step: P6.5 federated deployment, disaster recovery, and compliance evidence.
+
+### P6.5 Increment Notes
+
+- Planned order: federated deployment site registry and health evidence -> DR plan and backup/restore run evidence -> compliance evidence bundle and audit gate -> independent security/operations review.
 
 ## Working Rules
 
