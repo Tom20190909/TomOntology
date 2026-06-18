@@ -183,18 +183,24 @@ def test_t2_agent_action_requires_passing_eval_gate_before_context_or_preview(mo
     assert audit.decision["eval_gate_passed"] is False
 
 
-def test_autonomy_eval_gate_recording_requires_admin_or_auditor() -> None:
+def test_autonomy_eval_gate_recording_requires_dedicated_action_grant() -> None:
     response = client.post(
         "/platform/tenants/default/ai/autonomy/eval-gates",
         json=_gate_payload(scope="action:access.request_review"),
         headers=ALICE,
     )
+    auditor = client.post(
+        "/platform/tenants/default/ai/autonomy/eval-gates",
+        json=_gate_payload(scope="action:access.request_review"),
+        headers=CAROL,
+    )
 
     assert response.status_code == 403
+    assert auditor.status_code == 403
 
 
 def test_autonomy_eval_gate_recording_persists_thresholds_and_audit_hash() -> None:
-    body = _record_gate(scope="action:access.request_review", headers=CAROL)
+    body = _record_gate(scope="action:access.request_review", headers=BOB)
     assert body["tenant_key"] == "default"
     assert body["autonomy_tier"] == "T2"
     assert body["scope"] == "action:access.request_review"

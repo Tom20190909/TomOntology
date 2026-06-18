@@ -257,6 +257,8 @@
 - Review High #1 fixed: agent gate lookup now uses the latest non-expired gate per tenant/tier/scope, and only latest `passed` gates satisfy T2/T3 audit checks.
 - Independent review High #2 RED tests added: self-attested unknown thresholds must be rejected, and submitted low thresholds must not lower service minimums.
 - Review High #2 fixed: autonomy gate recording now enforces service-owned minimum thresholds, rejects unknown self-attested thresholds, validates finite 0..1 scores, and persists effective thresholds.
+- Independent review Medium #3 RED test added: autonomy gate recording must require a dedicated action grant; auditor-only users cannot create passed gates.
+- Review Medium #3 fixed: autonomy gate recording now requires `ai.autonomy.eval_gate.record` action permission; auditor-only users remain read-only.
 
 ## Working Rules
 

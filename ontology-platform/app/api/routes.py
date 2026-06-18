@@ -100,6 +100,7 @@ router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentActor = Annotated[Actor, Depends(current_actor)]
 COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS = 24 * 60 * 60
+AUTONOMY_EVAL_GATE_RECORD_ACTION = "ai.autonomy.eval_gate.record"
 AUTONOMY_EVAL_REQUIRED_THRESHOLDS = {
     "tool_permission_accuracy": 0.99,
     "unauthorized_access_block_rate": 1.0,
@@ -2111,8 +2112,8 @@ def record_agent_autonomy_eval_gate(
     actor: CurrentActor,
 ) -> AgentAutonomyEvalGateOut:
     _tenant_or_404(db, tenant_key, actor)
-    if not policy.can_read_audit_logs(actor):
-        raise HTTPException(403, "autonomy eval gate recording requires admin or auditor role")
+    if not policy.can_perform_action(actor, AUTONOMY_EVAL_GATE_RECORD_ACTION):
+        raise HTTPException(403, "autonomy eval gate recording requires action grant")
 
     effective_thresholds = _effective_autonomy_eval_thresholds(payload)
     threshold_results = _metric_threshold_results(payload.metrics, effective_thresholds)
@@ -2133,7 +2134,7 @@ def record_agent_autonomy_eval_gate(
     audit = write_audit(
         db,
         actor=actor.id,
-        action_key="ai.autonomy.eval_gate.record",
+        action_key=AUTONOMY_EVAL_GATE_RECORD_ACTION,
         purpose="ai_autonomy_eval_gate",
         decision={
             "allowed": True,
