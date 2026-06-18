@@ -136,7 +136,7 @@
 - Deferred hardening item: comment body classification/marking support so user-entered notes can carry explicit security labels beyond current alert-level access control.
 - Phase 5 DoD status: closed for backend scaffold/API level. A React/Cytoscape UI shell remains a frontend implementation layer on top of these APIs.
 
-## Current Milestone: Phase 6 - Platformization and Scale
+## Completed Milestone: Phase 6 - Platformization and Scale
 
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
@@ -145,7 +145,7 @@
 | P6.3 Advanced entity resolution with probabilistic and graph context | done | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Done: calibrated ER candidates carry evidence, score bands, four relation states, policy-gated APIs, and scorer-backed eval gates |
 | P6.4 Large-scale graph projections and traversal gates | done | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Done: ObjectSet, Workbench, object links, and derived risk graph reads use graph projections with fail-closed freshness/fanout gates and traversal evidence |
 | P6.5 Federated deployment, disaster recovery, and compliance evidence | done | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Done: tenant-scoped deployment/DR/compliance evidence with RPO/RTO gates, append-only audit binding, RLS, and review hardening |
-| P6.6 T2/T3 AI autonomy eval gates | doing | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start with persisted autonomy eval gates before enabling higher-tier execution |
+| P6.6 T2/T3 AI autonomy eval gates | done | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Done: persisted eval gates, service-owned thresholds, bounded T2 automatic execution, T3 fail-closed, audit/RLS hardening, and offline eval coverage |
 
 ### P6.1 Completion Notes
 
@@ -263,6 +263,22 @@
 - Review Medium #4 fixed: ActionResult now carries structured `needs_approval`; T2 refuses approval-gated previews before any live invoke without parsing reason text.
 - Independent review Medium #5 RED tests added: gate record/lookup must install DB policy context, and PostgreSQL migration SQL must force RLS on autonomy gates.
 - Review Medium #5 fixed: autonomy gate record and lookup install database policy context, while migration 0035 enables `FORCE ROW LEVEL SECURITY`.
+
+### P6.6 Completion Notes
+
+- P6.6 DoD status: closed for backend scaffold/integration-test level. Higher autonomy is gated by append-only, tenant-scoped `agent_autonomy_eval_gate` records with stable evidence hashes, audit binding, PostgreSQL RLS, and `FORCE ROW LEVEL SECURITY`.
+- T2 automatic execution is bounded to low/medium risk agent tool bindings with the latest non-expired passed gate for the same tenant/tier/scope; high-risk and approval-gated previews deny before live invoke.
+- Gate recording uses service-owned minimum thresholds, rejects unknown self-attested thresholds, validates finite 0..1 scores, requires `ai.autonomy.eval_gate.record` action permission, and installs DB tenant policy context.
+- T3 remains disabled in Phase 6; denials are audited with matching gate evidence when present and `t3_enabled=false`.
+- Offline agent eval now reports 14 real-path cases including P6.6 no-gate denial, bounded T2 auto-apply, and T3 disabled audit evidence.
+- Independent review findings closed: stale passed gate override, self-attested thresholds, overbroad auditor write permission, string-parsed approval gates, and incomplete gate RLS context.
+
+## Phase 6 DoD Review
+
+- Phase 6 DoD status: closed for backend scaffold/integration-test level. Multi-tenant isolation, package installs, branch evolution, advanced ER, scale-gated graph traversal, resilience/compliance evidence, and T2/T3 autonomy gates are all Alembic-managed and covered by `make check`.
+- Final objective verification: `make check` is green with 213 tests, and PostgreSQL Alembic dry-run renders successfully.
+- Residual production work remains environment-level: live PostgreSQL/RLS integration execution, real deployment roles/secret manager wiring, and production eval evidence signing/attestation outside the scaffold.
+- Next step: wait for confirmation before defining the post-Phase-6 hardening/production rollout backlog.
 
 ## Working Rules
 
