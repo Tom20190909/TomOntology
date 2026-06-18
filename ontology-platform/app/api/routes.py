@@ -2114,6 +2114,7 @@ def record_agent_autonomy_eval_gate(
     _tenant_or_404(db, tenant_key, actor)
     if not policy.can_perform_action(actor, AUTONOMY_EVAL_GATE_RECORD_ACTION):
         raise HTTPException(403, "autonomy eval gate recording requires action grant")
+    policy.install_database_policy_context(db, actor)
 
     effective_thresholds = _effective_autonomy_eval_thresholds(payload)
     threshold_results = _metric_threshold_results(payload.metrics, effective_thresholds)

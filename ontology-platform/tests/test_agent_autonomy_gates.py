@@ -222,6 +222,19 @@ def test_autonomy_eval_gate_recording_persists_thresholds_and_audit_hash() -> No
     assert audit.simulation["gate"]["evidence_hash"] == body["evidence_hash"]
 
 
+def test_autonomy_eval_gate_recording_installs_database_policy_context(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def capture_policy_context(_db, actor):
+        calls.append(actor.tenant_id)
+
+    monkeypatch.setattr("app.api.routes.policy.install_database_policy_context", capture_policy_context)
+
+    _record_gate(scope="action:access.request_review")
+
+    assert calls == ["default"]
+
+
 def test_failed_autonomy_eval_gate_does_not_satisfy_t2_execution_gate(monkeypatch) -> None:
     failed_gate = _record_gate(scope="action:risk.mark_false_positive", metric=0.5)
     assert failed_gate["status"] == "failed"
@@ -433,6 +446,35 @@ def test_t2_agent_denies_high_risk_action_even_with_passing_eval_gate_before_con
     assert audit.decision["eval_gate_id"] == gate["id"]
     assert audit.decision["eval_gate_passed"] is True
     assert audit.decision["risk_tier"] == "high"
+
+
+def test_t2_gate_lookup_installs_database_policy_context(monkeypatch) -> None:
+    _record_gate(scope="action:asset.revoke_access")
+    calls: list[str] = []
+
+    def capture_policy_context(_db, actor):
+        calls.append(actor.tenant_id)
+
+    monkeypatch.setattr("app.ai.agent.policy.install_database_policy_context", capture_policy_context)
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "revoke CRM access",
+            "autonomy_tier": "T2",
+            "action_key": "asset.revoke_access",
+            "action_input": {
+                "person_rid": "ri.person.zhangwei",
+                "asset_rid": "ri.asset.crm",
+                "reason": "rls context test",
+            },
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "denied"
+    assert calls == ["default"]
 
 
 def test_t2_agent_uses_structured_approval_signal_before_live_invoke(monkeypatch) -> None:

@@ -86,6 +86,7 @@ def upgrade() -> None:
             """
         )
         op.execute("ALTER TABLE agent_autonomy_eval_gate ENABLE ROW LEVEL SECURITY")
+        op.execute("ALTER TABLE agent_autonomy_eval_gate FORCE ROW LEVEL SECURITY")
         op.execute("DROP POLICY IF EXISTS agent_autonomy_eval_gate_tenant_isolation ON agent_autonomy_eval_gate")
         op.execute(
             """
@@ -106,6 +107,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     def pg_security_down() -> None:
         op.execute("DROP POLICY IF EXISTS agent_autonomy_eval_gate_tenant_isolation ON agent_autonomy_eval_gate")
+        op.execute("ALTER TABLE agent_autonomy_eval_gate NO FORCE ROW LEVEL SECURITY")
         op.execute("ALTER TABLE agent_autonomy_eval_gate DISABLE ROW LEVEL SECURITY")
         op.execute("DROP TRIGGER IF EXISTS agent_autonomy_eval_gate_no_update_delete ON agent_autonomy_eval_gate")
         op.execute("DROP FUNCTION IF EXISTS agent_autonomy_eval_gate_prevent_mutation()")

@@ -51,6 +51,7 @@ def _latest_autonomy_eval_gate(
     autonomy_tier: AutonomyTier,
     scope: str,
 ) -> AgentAutonomyEvalGateModel | None:
+    policy.install_database_policy_context(db, actor)
     return (
         db.execute(
             select(AgentAutonomyEvalGateModel)

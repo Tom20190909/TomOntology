@@ -261,6 +261,8 @@
 - Review Medium #3 fixed: autonomy gate recording now requires `ai.autonomy.eval_gate.record` action permission; auditor-only users remain read-only.
 - Independent review Medium #4 RED test added: T2 must rely on structured `needs_approval`, not preview reason text, before any live invoke.
 - Review Medium #4 fixed: ActionResult now carries structured `needs_approval`; T2 refuses approval-gated previews before any live invoke without parsing reason text.
+- Independent review Medium #5 RED tests added: gate record/lookup must install DB policy context, and PostgreSQL migration SQL must force RLS on autonomy gates.
+- Review Medium #5 fixed: autonomy gate record and lookup install database policy context, while migration 0035 enables `FORCE ROW LEVEL SECURITY`.
 
 ## Working Rules
 

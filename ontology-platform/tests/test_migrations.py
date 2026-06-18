@@ -478,6 +478,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ix_agent_autonomy_eval_gate_lookup" in rendered
     assert "REVOKE UPDATE, DELETE ON agent_autonomy_eval_gate FROM PUBLIC" in rendered
     assert "ALTER TABLE agent_autonomy_eval_gate ENABLE ROW LEVEL SECURITY" in rendered
+    assert "ALTER TABLE agent_autonomy_eval_gate FORCE ROW LEVEL SECURITY" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:
