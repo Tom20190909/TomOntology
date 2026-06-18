@@ -41,6 +41,32 @@ POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://app_user:app_password@localhost
 This command is not part of `make check`. It runs Alembic upgrade, seeds the access-risk ontology, installs the PostgreSQL policy context, and checks that `alice` cannot directly read the secret asset while `bob` can read the authorized secret asset.
 If PostgreSQL owner bypass makes RLS ineffective, the command fails; production validation should use the application runtime role or a database configuration that forces RLS.
 
+## Deployment Readiness Matrix
+
+`make check` is the required local and PR fast path. It uses SQLite and must stay green before every commit:
+
+```bash
+make check
+```
+
+CI also runs the PostgreSQL migration dry-run and a SQLite migration up/down check:
+
+| Path | Command | Purpose |
+|---|---|---|
+| SQLite fast path | `make check` | Lint, format check, mypy, and the full test suite without external services |
+| PostgreSQL migration dry-run | `make alembic-dry-run` | Render production PostgreSQL DDL, including RLS and append-only audit/evidence controls |
+| SQLite migration up/down | `alembic upgrade head` then `alembic downgrade base` | Prove migrations can apply and roll back on the unit-test fast path |
+| Optional live PostgreSQL/RLS | `POSTGRES_CHECK_DATABASE_URL=postgresql+psycopg://... make postgres-check` | Verify migrations, seed data, tenant context, and RLS against a real PostgreSQL 16 database |
+
+Required production environment variables:
+
+```bash
+APP_ENV=production
+DATABASE_URL=postgresql+psycopg://app_user:app_password@postgres:5432/ontology
+```
+
+`APP_ENV=production` rejects SQLite, demo actor headers, and local JSON JDBC secrets. A deployment must provide a PostgreSQL `DATABASE_URL`, a real actor/auth resolver, and a production secret manager binding before serving traffic. `POSTGRES_CHECK_DATABASE_URL` is only for the opt-in validation command and is intentionally separate from `DATABASE_URL`.
+
 ## API 速览
 
 样例内置两个用户（通过请求头 `X-Actor-Id` 切换，演示权限）：

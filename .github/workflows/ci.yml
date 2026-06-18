@@ -8,11 +8,21 @@ on:
       - main
 
 jobs:
-  check:
+  readiness:
+    name: ${{ matrix.target }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - sqlite-fast-path
+          - postgres-migration-dry-run
+          - sqlite-migration-up-down
     defaults:
       run:
         working-directory: ontology-platform
+    env:
+      APP_ENV: local
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,7 +30,16 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
-      - name: Run checks
+      - name: SQLite fast path
+        if: matrix.target == 'sqlite-fast-path'
         run: make check
-      - name: Alembic migration dry-run
+      - name: PostgreSQL migration dry-run
+        if: matrix.target == 'postgres-migration-dry-run'
         run: make alembic-dry-run
+      - name: SQLite migration up/down
+        if: matrix.target == 'sqlite-migration-up-down'
+        run: |
+          echo "alembic upgrade head"
+          alembic -x database_url=sqlite:///./ci_migration_up_down.db upgrade head
+          echo "alembic downgrade base"
+          alembic -x database_url=sqlite:///./ci_migration_up_down.db downgrade base

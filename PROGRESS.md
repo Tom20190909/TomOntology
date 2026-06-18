@@ -288,7 +288,7 @@
 | H2 Live PostgreSQL/RLS verification harness | done | A documented optional command verifies Alembic upgrade, seed, tenant context, and RLS behavior against a real PostgreSQL 16 service without replacing `make check` | Done: opt-in harness and docs are present; actual live execution requires `POSTGRES_CHECK_DATABASE_URL` |
 | H3 Eval evidence attestation | done | Autonomy gates bind to durable offline eval report evidence instead of free-form evidence blobs; stale or mismatched reports fail closed | Done: gate recording requires persisted eval report id/hash, fresh TTL, tenant match, and matching metrics |
 | H4 Production actor/auth boundary | done | `APP_ENV=production` cannot rely on the in-memory demo actor directory as an authority; unauthenticated or unmapped actors fail closed | Done: production actor dependency fails closed until a real resolver is configured |
-| H5 Deployment readiness docs and CI matrix | todo | README/CI document SQLite fast path, PostgreSQL validation path, required env vars, and migration dry-run/up/down expectations | Do after H2 defines commands |
+| H5 Deployment readiness docs and CI matrix | done | README/CI document SQLite fast path, PostgreSQL validation path, required env vars, and migration dry-run/up/down expectations | Done: CI readiness matrix and README deployment matrix are documented |
 
 ### Post-Phase-6 Increment Notes
 
@@ -307,6 +307,14 @@
 - H3.2 completion: autonomy eval gates now validate tenant-scoped report id/hash, report freshness, report status for passing gates, and submitted metrics against persisted report metrics; equivalent Makefile check sequence passed with 222 tests.
 - H4 RED planned: `APP_ENV=production` must reject demo `X-Actor-Id` authentication before resolving in-memory users or tenant memberships.
 - H4 completion: `current_actor` now rejects production requests with `production actor resolver is not configured`; local demo headers remain available, and the JDBC production secret test now exercises the connector directly after local source setup.
+- H5 RED tests added: CI must expose sqlite fast path, PostgreSQL migration dry-run, and SQLite migration up/down matrix targets; README must document deployment readiness commands and env vars.
+- H5 completion: GitHub Actions now runs a readiness matrix for `make check`, `make alembic-dry-run`, and Alembic SQLite upgrade/downgrade; README documents `APP_ENV=production`, PostgreSQL `DATABASE_URL`, `POSTGRES_CHECK_DATABASE_URL`, and validation expectations.
+
+### Post-Phase-6 Hardening Review
+
+- H1-H5 status: complete at scaffold/integration-test level.
+- Objective verification: equivalent Makefile check sequence is green with 226 tests. The local PowerShell PATH still lacks a `make` executable, so verification used `ruff check . && ruff format --check . && mypy app && pytest -q` through `.venv-check`.
+- Residual external validation: live PostgreSQL/RLS check still requires a caller-provided `POSTGRES_CHECK_DATABASE_URL`; production actor resolver and production secret manager remain explicit deployment integrations rather than demo fallbacks.
 
 ## Working Rules
 
