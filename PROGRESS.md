@@ -253,6 +253,8 @@
 - T3 remains execution-disabled in Phase 6, but denial audit now records any matching passed T3 gate id/evidence hash plus `t3_enabled=false`.
 - RED test added to fold P6.6 controls into offline eval: T2 no-gate denial, T2 bounded auto-apply, and T3 disabled audit must be reported as eval cases.
 - Offline eval now reports 14 cases, including P6.6 T2 no-gate denial, T2 bounded auto-apply through real Action runtime, and T3 disabled audit evidence.
+- Independent review High #1 RED tests added: latest failed/revoked gate for the same tenant/tier/scope must override older passed gates and deny before RAG/action preview.
+- Review High #1 fixed: agent gate lookup now uses the latest non-expired gate per tenant/tier/scope, and only latest `passed` gates satisfy T2/T3 audit checks.
 
 ## Working Rules
 

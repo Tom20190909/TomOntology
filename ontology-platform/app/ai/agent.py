@@ -44,7 +44,7 @@ def _autonomy_gate_scope(req: AgentInvokeRequest) -> str:
     return f"read:{base_type}"
 
 
-def _passing_autonomy_eval_gate(
+def _latest_autonomy_eval_gate(
     db: Session,
     *,
     actor: Actor,
@@ -58,7 +58,6 @@ def _passing_autonomy_eval_gate(
                 AgentAutonomyEvalGateModel.tenant_key == actor.tenant_id,
                 AgentAutonomyEvalGateModel.autonomy_tier == autonomy_tier,
                 AgentAutonomyEvalGateModel.scope == scope,
-                AgentAutonomyEvalGateModel.status == "passed",
                 AgentAutonomyEvalGateModel.expires_at > dt.datetime.now(dt.UTC),
             )
             .order_by(AgentAutonomyEvalGateModel.created_at.desc(), AgentAutonomyEvalGateModel.id.desc())
@@ -67,6 +66,23 @@ def _passing_autonomy_eval_gate(
         .scalars()
         .first()
     )
+
+
+def _eval_gate_denial_extra(gate: AgentAutonomyEvalGateModel | None, scope: str) -> dict:
+    extra = {
+        "eval_gate_required": True,
+        "eval_gate_passed": False,
+        "eval_gate_scope": scope,
+    }
+    if gate is not None:
+        extra.update(
+            {
+                "latest_eval_gate_id": gate.id,
+                "latest_eval_gate_status": gate.status,
+                "latest_eval_gate_evidence_hash": gate.evidence_hash,
+            }
+        )
+    return extra
 
 
 def _binding_for_action(db: Session, action_key: str) -> AgentToolBindingModel | None:
@@ -185,16 +201,20 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
         return _deny(db, actor, req, "T0 agents cannot draft or invoke actions")
     if req.autonomy_tier == "T3":
         gate_scope = _autonomy_gate_scope(req)
-        gate = _passing_autonomy_eval_gate(db, actor=actor, autonomy_tier=req.autonomy_tier, scope=gate_scope)
+        gate = _latest_autonomy_eval_gate(db, actor=actor, autonomy_tier=req.autonomy_tier, scope=gate_scope)
         decision_extra = {
             "eval_gate_required": True,
-            "eval_gate_passed": gate is not None,
+            "eval_gate_passed": gate is not None and gate.status == "passed",
             "eval_gate_scope": gate_scope,
             "t3_enabled": False,
         }
-        if gate is not None:
+        if gate is not None and gate.status == "passed":
             decision_extra["eval_gate_id"] = gate.id
             decision_extra["eval_gate_evidence_hash"] = gate.evidence_hash
+        elif gate is not None:
+            decision_extra["latest_eval_gate_id"] = gate.id
+            decision_extra["latest_eval_gate_status"] = gate.status
+            decision_extra["latest_eval_gate_evidence_hash"] = gate.evidence_hash
         return _deny(
             db,
             actor,
@@ -217,18 +237,14 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
             return _deny(db, actor, req, "requested autonomy tier is below the tool requirement")
         if req.autonomy_tier == "T2":
             gate_scope = _autonomy_gate_scope(req)
-            gate = _passing_autonomy_eval_gate(db, actor=actor, autonomy_tier=req.autonomy_tier, scope=gate_scope)
-            if gate is None:
+            gate = _latest_autonomy_eval_gate(db, actor=actor, autonomy_tier=req.autonomy_tier, scope=gate_scope)
+            if gate is None or gate.status != "passed":
                 return _deny(
                     db,
                     actor,
                     req,
                     "T2 action autonomy requires a passing autonomy eval gate",
-                    decision_extra={
-                        "eval_gate_required": True,
-                        "eval_gate_passed": False,
-                        "eval_gate_scope": gate_scope,
-                    },
+                    decision_extra=_eval_gate_denial_extra(gate, gate_scope),
                 )
             autonomy_gate = gate
             if str(binding.risk_tier) not in BOUNDED_T2_RISK_TIERS:
@@ -316,11 +332,7 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
                 actor,
                 req,
                 "T2 action autonomy requires a passing autonomy eval gate",
-                decision_extra={
-                    "eval_gate_required": True,
-                    "eval_gate_passed": False,
-                    "eval_gate_scope": _autonomy_gate_scope(req),
-                },
+                decision_extra=_eval_gate_denial_extra(None, _autonomy_gate_scope(req)),
             )
         if "approval would be required" in (preview.reason or ""):
             audit_id = _audit_agent_step(

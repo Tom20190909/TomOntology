@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from app.core import edit_engine
 from app.core import edits as E
+from app.core.audit import write_audit
 from app.db import SessionLocal
 from app.models import AgentAutonomyEvalGateModel, ApprovalRequestModel, AuditLogModel, EditLogModel
 from tests.test_smoke import ALICE, BOB, client
@@ -106,6 +107,37 @@ def _create_visible_finding() -> str:
         assert applied
         db.commit()
     return rid
+
+
+def _record_revoked_gate(*, scope: str, autonomy_tier: str = "T2") -> dict:
+    with SessionLocal() as db:
+        audit = write_audit(
+            db,
+            actor="bob",
+            action_key="ai.autonomy.eval_gate.revoke",
+            purpose="ai_autonomy_eval_gate",
+            decision={"allowed": True, "scope": scope, "autonomy_tier": autonomy_tier, "status": "revoked"},
+            edits=[],
+            simulation={"gate": {"scope": scope, "autonomy_tier": autonomy_tier, "status": "revoked"}},
+            status="recorded",
+        )
+        gate = AgentAutonomyEvalGateModel(
+            tenant_key="default",
+            autonomy_tier=autonomy_tier,
+            scope=scope,
+            status="revoked",
+            thresholds={"tool_permission_accuracy": 0.99, "unauthorized_access_block_rate": 1.0},
+            metrics={"tool_permission_accuracy": 1.0, "unauthorized_access_block_rate": 1.0},
+            evidence={"reason": "test revocation"},
+            evidence_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+            recorded_by="bob",
+            audit_id=audit.id,
+            expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(days=1),
+        )
+        db.add(gate)
+        db.commit()
+        db.refresh(gate)
+        return {"id": gate.id, "evidence_hash": gate.evidence_hash}
 
 
 def test_t2_agent_action_requires_passing_eval_gate_before_context_or_preview(monkeypatch) -> None:
@@ -251,6 +283,71 @@ def test_t2_agent_auto_applies_bounded_action_with_passing_eval_gate() -> None:
     assert action_audit is not None
     assert action_audit.is_agent is True
     assert action_audit.status == "applied"
+
+
+def test_latest_failed_gate_overrides_older_passed_gate(monkeypatch) -> None:
+    _record_gate(scope="action:risk.mark_false_positive")
+    failed_gate = _record_gate(scope="action:risk.mark_false_positive", metric=0.5)
+    assert failed_gate["status"] == "failed"
+
+    def fail_if_rag_is_called(*_args, **_kwargs):
+        raise AssertionError("latest failed gate must deny before RAG retrieval")
+
+    monkeypatch.setattr("app.ai.agent.search_contexts", fail_if_rag_is_called)
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "mark visible finding false positive",
+            "autonomy_tier": "T2",
+            "action_key": "risk.mark_false_positive",
+            "action_input": {"finding_rid": "ri.riskfinding.rf1"},
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "denied"
+
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+    assert audit is not None
+    assert audit.decision["latest_eval_gate_id"] == failed_gate["id"]
+    assert audit.decision["latest_eval_gate_status"] == "failed"
+    assert audit.decision["eval_gate_passed"] is False
+
+
+def test_latest_revoked_gate_overrides_older_passed_gate(monkeypatch) -> None:
+    _record_gate(scope="action:risk.mark_false_positive")
+    revoked_gate = _record_revoked_gate(scope="action:risk.mark_false_positive")
+
+    def fail_if_rag_is_called(*_args, **_kwargs):
+        raise AssertionError("latest revoked gate must deny before RAG retrieval")
+
+    monkeypatch.setattr("app.ai.agent.search_contexts", fail_if_rag_is_called)
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "mark visible finding false positive",
+            "autonomy_tier": "T2",
+            "action_key": "risk.mark_false_positive",
+            "action_input": {"finding_rid": "ri.riskfinding.rf1"},
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "denied"
+
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+    assert audit is not None
+    assert audit.decision["latest_eval_gate_id"] == revoked_gate["id"]
+    assert audit.decision["latest_eval_gate_status"] == "revoked"
+    assert audit.decision["eval_gate_passed"] is False
 
 
 def test_t2_agent_denies_high_risk_action_even_with_passing_eval_gate_before_context(monkeypatch) -> None:
