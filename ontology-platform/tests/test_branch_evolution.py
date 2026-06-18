@@ -1,8 +1,8 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models import AuditLogModel, ObjectModel, PropertyTypeModel, TenantModel
 from tests.test_smoke import ALICE, BOB, client
 
@@ -171,6 +171,30 @@ def test_branch_merge_blocks_stale_base_schema_version() -> None:
     assert first_merge.status_code == 200
     assert stale_merge.status_code == 409
     assert "schema drift" in stale_merge.json()["detail"]
+
+
+def test_branch_merge_uses_atomic_schema_version_increment() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-atomic-ver")
+    property_key = _unique_key("atomicVersion")
+    statements: list[str] = []
+
+    def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+        statements.append(statement)
+
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        merged = client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
+            headers=BOB,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    normalized = [statement.replace("\n", " ").lower() for statement in statements]
+    assert merged.status_code == 200
+    assert any("update object_type set schema_ver=(object_type.schema_ver +" in statement for statement in normalized)
 
 
 def test_rollback_merged_expand_branch_removes_unpopulated_property_and_audits() -> None:

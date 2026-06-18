@@ -4,7 +4,7 @@ import datetime as dt
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.ai.agent import invoke_agent
@@ -226,6 +226,17 @@ def _package_schema_versions(db: Session, package_name: str) -> dict[str, int]:
         .all()
     )
     return {key: schema_ver for key, schema_ver in rows}
+
+
+def _bump_object_type_schema_ver(db: Session, object_type_key: str) -> int:
+    return int(
+        db.execute(
+            update(ObjectTypeModel)
+            .where(ObjectTypeModel.key == object_type_key)
+            .values(schema_ver=ObjectTypeModel.schema_ver + 1)
+            .returning(ObjectTypeModel.schema_ver)
+        ).scalar_one()
+    )
 
 
 def _property_type_out(row: PropertyTypeModel) -> dict[str, Any]:
@@ -597,7 +608,7 @@ def merge_ontology_branch(
             raise HTTPException(409, "schema change no longer compatible")
         fields = _property_fields_for_merge(change)
         db.add(PropertyTypeModel(object_type_key=change.target_type, key=change.property_key, **fields))
-        object_type.schema_ver += 1
+        _bump_object_type_schema_ver(db, change.target_type)
         change.status = "merged"
         applied_changes.append(change)
         if change.phase not in phases:
@@ -698,10 +709,7 @@ def rollback_ontology_branch(
         ).scalar_one_or_none()
         if property_row is not None:
             db.delete(property_row)
-            object_type = db.get(ObjectTypeModel, change.target_type)
-            if object_type is not None:
-                object_type.schema_ver += 1
-                rollback_check["schema_ver_after"] = object_type.schema_ver
+            rollback_check["schema_ver_after"] = _bump_object_type_schema_ver(db, change.target_type)
         rolled_back_changes.append(change)
 
     branch.status = "rolled_back"

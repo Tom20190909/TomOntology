@@ -165,6 +165,7 @@
 - Duplicate branch schema proposals are rejected before merge and backed by a database uniqueness constraint.
 - Branch creation records base object-type schema versions; merge blocks stale branches when main schema drift is detected.
 - Rollback audit now records property metadata, global populated-count proof, and schema version before/after evidence.
+- Object type schema version bumps now use atomic database updates instead of Python read-modify-write.
 
 ## Working Rules
 
