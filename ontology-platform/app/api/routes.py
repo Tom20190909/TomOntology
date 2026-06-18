@@ -413,8 +413,7 @@ _ALLOWED_PROPERTY_CLASSIFICATIONS = {"public", "internal", "confidential", "secr
 _ALLOWED_PROPERTY_WRITE_MODES = {"pipeline-backed", "action-backed", "derived"}
 
 
-def _property_fields_for_merge(change: OntologySchemaChangeModel) -> dict[str, Any]:
-    payload = change.payload if isinstance(change.payload, dict) else {}
+def _property_fields_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
     data_type = str(payload.get("data_type", "string"))
     classification = str(payload.get("classification", "internal"))
     write_mode = str(payload.get("write_mode", "pipeline-backed"))
@@ -438,6 +437,11 @@ def _property_fields_for_merge(change: OntologySchemaChangeModel) -> dict[str, A
         "derived_expr": str(derived_expr) if derived_expr is not None else None,
         "source_mapping": payload.get("source_mapping") if isinstance(payload.get("source_mapping"), dict) else None,
     }
+
+
+def _property_fields_for_merge(change: OntologySchemaChangeModel) -> dict[str, Any]:
+    payload = change.payload if isinstance(change.payload, dict) else {}
+    return _property_fields_from_payload(payload)
 
 
 def _schema_change_audit_edit(change: OntologySchemaChangeModel, op: str) -> dict[str, Any]:
@@ -708,13 +712,10 @@ def rollback_ontology_branch(
     )
     if not changes:
         raise HTTPException(409, "ontology branch has no merged changes to roll back")
-    rollback_checks: list[dict[str, Any]] = []
-    for change in changes:
-        if change.change_type != "add_property" or change.phase != "expand" or change.property_key is None:
-            raise HTTPException(409, "only expand add_property branches can be rolled back automatically")
-        populated_count = _property_populated_count_global(db, change.target_type, change.property_key)
-        if populated_count > 0:
-            raise HTTPException(409, "schema change has populated values and cannot be rolled back automatically")
+    rollback_items: list[dict[str, Any]] = []
+    for change in reversed(changes):
+        if change.property_key is None:
+            raise HTTPException(409, "schema change property is required")
         property_row = db.execute(
             select(PropertyTypeModel).where(
                 PropertyTypeModel.object_type_key == change.target_type,
@@ -722,30 +723,84 @@ def rollback_ontology_branch(
             )
         ).scalar_one_or_none()
         object_type = db.get(ObjectTypeModel, change.target_type)
-        if property_row is None or object_type is None:
-            raise HTTPException(409, "schema change property no longer matches main ontology")
-        rollback_checks.append(
-            {
-                "change_id": change.id,
-                "object_type": change.target_type,
-                "property_key": change.property_key,
-                "property": _property_type_out(property_row),
-                "populated_count": populated_count,
-                "schema_ver_before": object_type.schema_ver,
-            }
-        )
-
-    rolled_back_changes: list[OntologySchemaChangeModel] = []
-    for change, rollback_check in zip(changes, rollback_checks, strict=True):
-        property_row = db.execute(
-            select(PropertyTypeModel).where(
-                PropertyTypeModel.object_type_key == change.target_type,
-                PropertyTypeModel.key == change.property_key,
+        if object_type is None:
+            raise HTTPException(409, "schema change target no longer matches main ontology")
+        rollback_check: dict[str, Any] = {
+            "change_id": change.id,
+            "object_type": change.target_type,
+            "property_key": change.property_key,
+            "schema_ver_before": object_type.schema_ver,
+        }
+        if change.change_type == "add_property" and change.phase == "expand":
+            if property_row is None:
+                raise HTTPException(409, "schema change property no longer matches main ontology")
+            populated_count = _property_populated_count_global(db, change.target_type, change.property_key)
+            if populated_count > 0:
+                raise HTTPException(409, "schema change has populated values and cannot be rolled back automatically")
+            rollback_check.update(
+                {
+                    "property": _property_type_out(property_row),
+                    "populated_count": populated_count,
+                    "rollback_op": "remove_property",
+                }
             )
-        ).scalar_one_or_none()
-        if property_row is not None:
-            db.delete(property_row)
-            rollback_check["schema_ver_after"] = _bump_object_type_schema_ver(db, change.target_type)
+            rollback_items.append({"change": change, "property_row": property_row, "check": rollback_check})
+        elif change.change_type == "remove_property" and change.phase == "contract":
+            if property_row is not None or not isinstance(change.impact, dict):
+                raise HTTPException(409, "schema change property no longer matches main ontology")
+            property_snapshot = change.impact.get("property")
+            if not isinstance(property_snapshot, dict):
+                raise HTTPException(409, "schema change rollback payload is missing")
+            rollback_check.update(
+                {
+                    "property": property_snapshot,
+                    "populated_count": 0,
+                    "rollback_op": "add_property",
+                }
+            )
+            rollback_items.append({"change": change, "property_row": None, "check": rollback_check})
+        elif change.change_type == "change_property_classification" and change.phase == "migrate":
+            if property_row is None or not isinstance(change.impact, dict):
+                raise HTTPException(409, "schema change property no longer matches main ontology")
+            current_classification = change.impact.get("current_classification")
+            target_classification = change.impact.get("target_classification")
+            if (
+                current_classification not in _ALLOWED_PROPERTY_CLASSIFICATIONS
+                or target_classification not in _ALLOWED_PROPERTY_CLASSIFICATIONS
+                or property_row.classification != target_classification
+            ):
+                raise HTTPException(409, "schema change property no longer matches main ontology")
+            rollback_check.update(
+                {
+                    "property": _property_type_out(property_row),
+                    "populated_count": None,
+                    "rollback_op": "change_property_classification",
+                    "restore_classification": current_classification,
+                }
+            )
+            rollback_items.append({"change": change, "property_row": property_row, "check": rollback_check})
+        else:
+            raise HTTPException(409, "unsupported ontology schema change")
+
+    rollback_checks: list[dict[str, Any]] = []
+    rolled_back_changes: list[OntologySchemaChangeModel] = []
+    for item in rollback_items:
+        change = item["change"]
+        rollback_check = item["check"]
+        if rollback_check["rollback_op"] == "remove_property":
+            db.delete(item["property_row"])
+        elif rollback_check["rollback_op"] == "add_property":
+            db.add(
+                PropertyTypeModel(
+                    object_type_key=change.target_type,
+                    key=change.property_key,
+                    **_property_fields_from_payload(rollback_check["property"]),
+                )
+            )
+        else:
+            item["property_row"].classification = rollback_check["restore_classification"]
+        rollback_check["schema_ver_after"] = _bump_object_type_schema_ver(db, change.target_type)
+        rollback_checks.append(rollback_check)
         rolled_back_changes.append(change)
 
     branch.status = "rolled_back"
@@ -764,7 +819,7 @@ def rollback_ontology_branch(
         },
         edits=[
             {
-                **_schema_change_audit_edit(change, "remove_property"),
+                **_schema_change_audit_edit(change, rollback_check["rollback_op"]),
                 "property": rollback_check["property"],
                 "schema_ver_before": rollback_check["schema_ver_before"],
                 "schema_ver_after": rollback_check["schema_ver_after"],

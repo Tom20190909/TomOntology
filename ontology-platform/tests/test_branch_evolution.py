@@ -448,3 +448,92 @@ def test_safe_migrate_and_contract_branch_changes_can_merge() -> None:
     assert contract_merge.status_code == 200
     assert contract_merge.json()["phases"] == ["contract"]
     assert not any(prop["key"] == property_key for prop in contracted_type.json()["properties"])
+
+
+def test_migrate_and_contract_branch_rollbacks_restore_schema() -> None:
+    property_key = _unique_key("rollbackEmcOwner")
+    expand_branch = _unique_key("risk-schema-p6-2-emc-rollback-expand")
+    migrate_branch = _unique_key("risk-schema-p6-2-emc-rollback-migrate")
+    contract_branch = _unique_key("risk-schema-p6-2-emc-rollback-contract")
+
+    _create_branch(expand_branch)
+    _propose_optional_property(expand_branch, property_key)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{expand_branch}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    _create_branch(migrate_branch)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{migrate_branch}/changes",
+            json={
+                "change_type": "change_property_classification",
+                "target_type": "RiskFinding",
+                "property_key": property_key,
+                "payload": {"classification": "confidential"},
+            },
+            headers=BOB,
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{migrate_branch}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    migrate_rollback = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{migrate_branch}/rollback",
+        headers=BOB,
+    )
+    after_migrate_rollback = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+    migrated_property = next(
+        prop for prop in after_migrate_rollback.json()["properties"] if prop["key"] == property_key
+    )
+
+    assert migrate_rollback.status_code == 200
+    assert migrated_property["classification"] == "internal"
+
+    _create_branch(contract_branch)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{contract_branch}/changes",
+            json={
+                "change_type": "remove_property",
+                "target_type": "RiskFinding",
+                "property_key": property_key,
+                "payload": {},
+            },
+            headers=BOB,
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{contract_branch}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    contract_rollback = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{contract_branch}/rollback",
+        headers=BOB,
+    )
+    after_contract_rollback = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+    restored_property = next(
+        prop for prop in after_contract_rollback.json()["properties"] if prop["key"] == property_key
+    )
+
+    assert contract_rollback.status_code == 200
+    assert restored_property["classification"] == "internal"
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, contract_rollback.json()["audit_id"])
+    assert audit is not None
+    assert audit.edits[0]["op"] == "add_property"

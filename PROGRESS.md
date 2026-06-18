@@ -167,6 +167,7 @@
 - Rollback audit now records property metadata, global populated-count proof, and schema version before/after evidence.
 - Object type schema version bumps now use atomic database updates instead of Python read-modify-write.
 - Expand/migrate/contract branch changes can now merge when safe: optional add-property, non-lowering classification migrate, and globally unpopulated remove-property.
+- Branch rollback now reverses expand, migrate, and contract changes in reverse order with audit evidence.
 
 ## Working Rules
 
