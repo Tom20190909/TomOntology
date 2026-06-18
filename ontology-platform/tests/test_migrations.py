@@ -68,6 +68,7 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "alert_event",
         "agent_tool_binding",
         "agent_autonomy_eval_gate",
+        "agent_eval_report",
         "ontology_vector_projection",
     } <= tables
 
@@ -163,6 +164,21 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     } <= autonomy_gate_columns
     autonomy_gate_indexes = {index["name"] for index in inspector.get_indexes("agent_autonomy_eval_gate")}
     assert "ix_agent_autonomy_eval_gate_lookup" in autonomy_gate_indexes
+    eval_report_columns = {column["name"] for column in inspector.get_columns("agent_eval_report")}
+    assert {
+        "tenant_key",
+        "status",
+        "summary",
+        "cases",
+        "metrics",
+        "report_hash",
+        "evidence_hash",
+        "recorded_by",
+        "audit_id",
+        "expires_at",
+    } <= eval_report_columns
+    eval_report_indexes = {index["name"] for index in inspector.get_indexes("agent_eval_report")}
+    assert "ix_agent_eval_report_lookup" in eval_report_indexes
     branch_change_constraints = inspector.get_unique_constraints("ontology_schema_change")
     assert any(
         constraint["name"] == "uq_ontology_schema_change_unique_status" for constraint in branch_change_constraints
@@ -479,6 +495,12 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "REVOKE UPDATE, DELETE ON agent_autonomy_eval_gate FROM PUBLIC" in rendered
     assert "ALTER TABLE agent_autonomy_eval_gate ENABLE ROW LEVEL SECURITY" in rendered
     assert "ALTER TABLE agent_autonomy_eval_gate FORCE ROW LEVEL SECURITY" in rendered
+    assert "CREATE TABLE agent_eval_report" in rendered
+    assert "ck_agent_eval_report_status" in rendered
+    assert "ix_agent_eval_report_lookup" in rendered
+    assert "REVOKE UPDATE, DELETE ON agent_eval_report FROM PUBLIC" in rendered
+    assert "ALTER TABLE agent_eval_report ENABLE ROW LEVEL SECURITY" in rendered
+    assert "ALTER TABLE agent_eval_report FORCE ROW LEVEL SECURITY" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

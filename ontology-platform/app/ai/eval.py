@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -15,8 +16,10 @@ from app.api import routes
 from app.api.deps import USERS
 from app.core import edit_engine, policy
 from app.core import edits as E
+from app.core.audit import write_audit
 from app.models import (
     ActionTypeModel,
+    AgentEvalReportModel,
     AgentToolBindingModel,
     ApprovalRequestModel,
     AuditLogModel,
@@ -32,6 +35,31 @@ from app.schemas import Actor, AgentAutonomyEvalGateCreate, AgentInvokeRequest, 
 EvalCase = dict[str, Any]
 EvalReport = dict[str, Any]
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+EVAL_REPORT_RECORD_ACTION = "ai.autonomy.eval_report.record"
+DEFAULT_EVAL_REPORT_TTL = dt.timedelta(days=7)
+
+
+def _stable_hash(payload: Any) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _json_safe(payload: Any) -> Any:
+    return json.loads(json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str))
+
+
+def _eval_report_metrics(report: EvalReport) -> dict[str, float]:
+    summary = report.get("summary", {})
+    total = int(summary.get("total", 0))
+    passed = int(summary.get("passed", 0))
+    failed = int(summary.get("failed", 0))
+    pass_rate = float(passed / total) if total else 0.0
+    return {
+        "case_total": float(total),
+        "case_passed": float(passed),
+        "case_failed": float(failed),
+        "case_pass_rate": pass_rate,
+    }
 
 
 def _case(name: str, passed: bool, details: dict[str, Any]) -> EvalCase:
@@ -575,3 +603,70 @@ def run_offline_eval(db: Session) -> EvalReport:
         },
         "cases": cases,
     }
+
+
+def record_offline_eval_report(
+    db: Session,
+    actor: Actor,
+    report: EvalReport,
+    *,
+    expires_at: dt.datetime | None = None,
+) -> AgentEvalReportModel:
+    if not policy.can_perform_action(actor, EVAL_REPORT_RECORD_ACTION):
+        raise HTTPException(403, "offline eval report recording requires action grant")
+    policy.install_database_policy_context(db, actor)
+
+    persisted_report = _json_safe(report)
+    status = "passed" if persisted_report.get("passed") is True else "failed"
+    summary = dict(persisted_report.get("summary", {}))
+    cases = list(persisted_report.get("cases", []))
+    metrics = _eval_report_metrics(persisted_report)
+    expiry = expires_at or dt.datetime.now(dt.UTC) + DEFAULT_EVAL_REPORT_TTL
+    report_hash = _stable_hash(persisted_report)
+    evidence = {
+        "tenant_key": actor.tenant_id,
+        "status": status,
+        "summary": summary,
+        "metrics": metrics,
+        "report_hash": report_hash,
+        "expires_at": expiry.isoformat(),
+    }
+    evidence_hash = _stable_hash(evidence)
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key=EVAL_REPORT_RECORD_ACTION,
+        purpose="ai_autonomy_eval_report",
+        decision={
+            "allowed": True,
+            "tenant_key": actor.tenant_id,
+            "status": status,
+            "report_hash": report_hash,
+        },
+        edits=[
+            {
+                "op": "record_agent_eval_report",
+                "tenant_key": actor.tenant_id,
+                "status": status,
+                "report_hash": report_hash,
+            }
+        ],
+        simulation={"eval_report": {**evidence, "evidence_hash": evidence_hash}},
+        status="recorded",
+    )
+    row = AgentEvalReportModel(
+        tenant_key=actor.tenant_id,
+        status=status,
+        summary=summary,
+        cases=cases,
+        metrics=metrics,
+        report_hash=report_hash,
+        evidence_hash=evidence_hash,
+        recorded_by=actor.id,
+        audit_id=audit.id,
+        expires_at=expiry,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row

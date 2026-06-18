@@ -143,6 +143,29 @@ class AgentAutonomyEvalGateModel(Base):
     expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AgentEvalReportModel(Base):
+    __tablename__ = "agent_eval_report"
+    __table_args__ = (
+        CheckConstraint("status IN ('passed', 'failed')", name="ck_agent_eval_report_status"),
+        Index("ix_agent_eval_report_lookup", "tenant_key", "status", "expires_at", "created_at"),
+        Index("ix_agent_eval_report_hash", "tenant_key", "report_hash"),
+        Index("ix_agent_eval_report_audit_id", "audit_id"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    cases: Mapped[list] = mapped_column(JSON, default=list)
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    report_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class TenantModel(Base):
     __tablename__ = "tenant"
 

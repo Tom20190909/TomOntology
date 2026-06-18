@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from app.ai.eval import run_offline_eval
+from app.ai.eval import record_offline_eval_report, run_offline_eval
+from app.api.deps import USERS
 from app.db import SessionLocal
+from app.models import AgentEvalReportModel, AuditLogModel
 
 
 def test_offline_agent_eval_report_is_green_gate() -> None:
@@ -33,3 +35,24 @@ def test_offline_agent_eval_report_is_green_gate() -> None:
     cases = {case["name"]: case for case in report["cases"]}
     assert cases["audit_edit_logs_not_global"]["details"]["probe"] == "route"
     assert cases["direct_rag_search_audited"]["details"]["probe"] == "route"
+
+
+def test_offline_agent_eval_report_can_be_recorded_with_audit_hash() -> None:
+    with SessionLocal() as db:
+        report = run_offline_eval(db)
+        recorded = record_offline_eval_report(db, USERS["bob"], report)
+        stored = db.get(AgentEvalReportModel, recorded.id)
+        audit = db.get(AuditLogModel, recorded.audit_id)
+
+    assert stored is not None
+    assert stored.tenant_key == "default"
+    assert stored.status == "passed"
+    assert stored.summary == {"total": 14, "passed": 14, "failed": 0}
+    assert len(stored.cases) == 14
+    assert stored.report_hash == recorded.report_hash
+    assert len(stored.report_hash) == 64
+    assert len(stored.evidence_hash) == 64
+    assert audit is not None
+    assert audit.action_key == "ai.autonomy.eval_report.record"
+    assert audit.decision["status"] == "passed"
+    assert audit.simulation["eval_report"]["report_hash"] == stored.report_hash
