@@ -93,6 +93,7 @@ from app.schemas import (
 router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentActor = Annotated[Actor, Depends(current_actor)]
+COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,12 @@ def _latest_recovery_run(db: Session, plan_id: int) -> DeploymentRecoveryRunMode
     )
 
 
+def _age_seconds(value: dt.datetime, now: dt.datetime) -> float:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.UTC)
+    return max(0.0, (now - value.astimezone(dt.UTC)).total_seconds())
+
+
 def _recovery_run_out(run: DeploymentRecoveryRunModel | None) -> dict[str, Any] | None:
     if run is None:
         return None
@@ -265,6 +272,7 @@ def _require_compliance_auditor(actor: Actor) -> None:
 
 
 def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any]:
+    now = dt.datetime.now(dt.UTC)
     sites = (
         db.execute(
             select(DeploymentSiteModel)
@@ -276,10 +284,13 @@ def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any
     )
     site_failures: list[str] = []
     missing_health: list[str] = []
+    stale_sites: list[str] = []
     for site in sites:
         health = _latest_deployment_health(db, site.id)
         if health is None:
             missing_health.append(site.site_key)
+        elif _age_seconds(health.observed_at, now) > COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS:
+            stale_sites.append(site.site_key)
         elif not health.rpo_met or not health.rto_met:
             site_failures.append(site.site_key)
 
@@ -297,10 +308,13 @@ def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any
     )
     missing_runs: list[str] = []
     failing_runs: list[str] = []
+    stale_runs: list[str] = []
     for plan in plans:
         run = _latest_recovery_run(db, plan.id)
         if run is None:
             missing_runs.append(plan.plan_key)
+        elif _age_seconds(run.recorded_at, now) > COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS:
+            stale_runs.append(plan.plan_key)
         elif run.status != "passed" or not run.rpo_met or not run.rto_met:
             failing_runs.append(plan.plan_key)
 
@@ -309,15 +323,19 @@ def _platform_resilience_controls(db: Session, tenant_key: str) -> dict[str, Any
             "passed": verify_audit_chain(db),
         },
         "deployment_sites": {
-            "passed": bool(sites) and not missing_health and not site_failures,
+            "passed": bool(sites) and not missing_health and not stale_sites and not site_failures,
             "checked": len(sites),
+            "max_age_seconds": COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS,
             "missing_health_site_keys": missing_health,
+            "stale_site_keys": stale_sites,
             "failing_site_keys": site_failures,
         },
         "disaster_recovery": {
-            "passed": bool(plans) and not missing_runs and not failing_runs,
+            "passed": bool(plans) and not missing_runs and not stale_runs and not failing_runs,
             "checked": len(plans),
+            "max_age_seconds": COMPLIANCE_EVIDENCE_MAX_AGE_SECONDS,
             "missing_run_plan_keys": missing_runs,
+            "stale_run_plan_keys": stale_runs,
             "failing_plan_keys": failing_runs,
         },
     }
@@ -533,6 +551,10 @@ def create_recovery_plan(
     recovery_site = _deployment_site_by_key_or_404(db, tenant_key, payload.recovery_site_key)
     if primary_site.id == recovery_site.id:
         raise HTTPException(409, "DR plan requires distinct primary and recovery sites")
+    if primary_site.role != "primary":
+        raise HTTPException(409, "DR plan primary site must have primary role")
+    if recovery_site.role not in {"secondary", "edge"}:
+        raise HTTPException(409, "DR plan recovery site must have secondary or edge role")
     plan = DeploymentRecoveryPlanModel(
         tenant_key=tenant_key,
         plan_key=payload.plan_key,

@@ -225,6 +225,7 @@
 - Federated deployment site registry is in place with tenant-admin registration, tenant-scoped listing, explicit RPO/RTO targets, latest health evidence, and immutable audit-linked health evidence rows.
 - DR plans now bind primary/recovery deployment sites inside the tenant, and backup/restore drill runs compute RPO/RTO pass-fail status with append-only audit-linked evidence.
 - Compliance evidence bundles now aggregate audit-chain integrity, deployment-site health, and DR drill controls into append-only audit-linked attestations gated to auditors/admins.
+- Operations hardening added DR site role validation and a freshness gate so stale deployment/DR evidence cannot pass compliance attestation.
 
 ## Working Rules
 

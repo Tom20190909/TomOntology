@@ -1,7 +1,14 @@
+import datetime as dt
 import uuid
 
 from app.db import SessionLocal
-from app.models import AuditLogModel, TenantMembershipModel, TenantModel
+from app.models import (
+    AuditLogModel,
+    DeploymentHealthEvidenceModel,
+    DeploymentRecoveryRunModel,
+    TenantMembershipModel,
+    TenantModel,
+)
 from tests.test_smoke import ALICE, BOB, client
 
 
@@ -226,6 +233,27 @@ def test_dr_plan_rejects_cross_or_unknown_sites() -> None:
     assert response.status_code == 404
 
 
+def test_dr_plan_requires_primary_and_recovery_site_roles() -> None:
+    not_primary = _register_site("p6-5-role-secondary", "secondary")
+    recovery_site = _register_site("p6-5-role-edge", "edge")
+
+    response = client.post(
+        "/platform/tenants/default/dr-plans",
+        headers=BOB,
+        json={
+            "plan_key": _site_key("p6-5-role-plan"),
+            "display_name": "Role Mismatch",
+            "primary_site_key": not_primary,
+            "recovery_site_key": recovery_site,
+            "rpo_seconds": 120,
+            "rto_seconds": 600,
+            "runbook": {"steps": ["restore"]},
+        },
+    )
+
+    assert response.status_code == 409
+
+
 def test_compliance_bundle_records_platform_resilience_controls_for_auditor() -> None:
     tenant_key = _site_key("p6-5-compliance")
     _ensure_tenant(tenant_key)
@@ -291,3 +319,71 @@ def test_compliance_bundle_records_platform_resilience_controls_for_auditor() ->
     assert audit.action_key == "platform.compliance.evidence_bundle"
     assert audit.status == "passed"
     assert audit.edits[0]["op"] == "generate_compliance_evidence_bundle"
+
+
+def test_compliance_bundle_fails_when_resilience_evidence_is_stale() -> None:
+    tenant_key = _site_key("p6-5-stale")
+    _ensure_tenant(tenant_key)
+    admin = _tenant_headers("bob", tenant_key)
+    auditor = _tenant_headers("carol", tenant_key)
+    primary_site = _register_site("p6-5-stale-primary", "primary", tenant_key=tenant_key, headers=admin)
+    recovery_site = _register_site("p6-5-stale-secondary", "secondary", tenant_key=tenant_key, headers=admin)
+    plan_key = _site_key("p6-5-stale-plan")
+    assert (
+        client.post(
+            f"/platform/tenants/{tenant_key}/dr-plans",
+            headers=admin,
+            json={
+                "plan_key": plan_key,
+                "display_name": "Stale DR",
+                "primary_site_key": primary_site,
+                "recovery_site_key": recovery_site,
+                "rpo_seconds": 300,
+                "rto_seconds": 900,
+                "runbook": {"steps": ["restore"]},
+            },
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/platform/tenants/{tenant_key}/dr-plans/{plan_key}/runs",
+            headers=admin,
+            json={
+                "status": "passed",
+                "backup_lag_seconds": 120,
+                "restore_duration_seconds": 600,
+                "evidence": {"drill": "stale"},
+            },
+        ).status_code
+        == 201
+    )
+    stale_time = dt.datetime.now(dt.UTC) - dt.timedelta(days=2)
+    with SessionLocal() as db:
+        health_rows = (
+            db.query(DeploymentHealthEvidenceModel).filter(DeploymentHealthEvidenceModel.tenant_key == tenant_key).all()
+        )
+        run_rows = (
+            db.query(DeploymentRecoveryRunModel).filter(DeploymentRecoveryRunModel.tenant_key == tenant_key).all()
+        )
+        assert health_rows
+        assert run_rows
+        for row in health_rows:
+            row.observed_at = stale_time
+        for row in run_rows:
+            row.recorded_at = stale_time
+        db.commit()
+
+    bundle = client.post(
+        f"/platform/tenants/{tenant_key}/compliance/evidence-bundles",
+        headers=auditor,
+        json={"bundle_key": _site_key("soc2-stale"), "scope": "platform_resilience"},
+    )
+
+    assert bundle.status_code == 201
+    controls = bundle.json()["controls"]
+    assert bundle.json()["status"] == "failed"
+    assert controls["deployment_sites"]["passed"] is False
+    assert controls["deployment_sites"]["stale_site_keys"]
+    assert controls["disaster_recovery"]["passed"] is False
+    assert controls["disaster_recovery"]["stale_run_plan_keys"] == [plan_key]
