@@ -32,6 +32,8 @@ from app.models import (
     ApprovalRequestModel,
     AuditLogModel,
     DeploymentHealthEvidenceModel,
+    DeploymentRecoveryPlanModel,
+    DeploymentRecoveryRunModel,
     DeploymentSiteModel,
     EditLogModel,
     EntityResolutionCandidateModel,
@@ -59,6 +61,8 @@ from app.schemas import (
     AgentInvokeRequest,
     AgentToolListOut,
     AgentToolOut,
+    DeploymentRecoveryPlanCreate,
+    DeploymentRecoveryRunCreate,
     DeploymentSiteCreate,
     ObjectOut,
     ObjectSetOp,
@@ -183,6 +187,74 @@ def _latest_deployment_health(db: Session, site_id: int) -> DeploymentHealthEvid
         .scalars()
         .one_or_none()
     )
+
+
+def _deployment_site_by_key_or_404(db: Session, tenant_key: str, site_key: str) -> DeploymentSiteModel:
+    site = db.execute(
+        select(DeploymentSiteModel).where(
+            DeploymentSiteModel.tenant_key == tenant_key,
+            DeploymentSiteModel.site_key == site_key,
+        )
+    ).scalar_one_or_none()
+    if site is None:
+        raise HTTPException(404, "deployment site not found")
+    return site
+
+
+def _latest_recovery_run(db: Session, plan_id: int) -> DeploymentRecoveryRunModel | None:
+    return (
+        db.execute(
+            select(DeploymentRecoveryRunModel)
+            .where(DeploymentRecoveryRunModel.plan_id == plan_id)
+            .order_by(DeploymentRecoveryRunModel.recorded_at.desc(), DeploymentRecoveryRunModel.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .one_or_none()
+    )
+
+
+def _recovery_run_out(run: DeploymentRecoveryRunModel | None) -> dict[str, Any] | None:
+    if run is None:
+        return None
+    return {
+        "id": run.id,
+        "status": run.status,
+        "backup_lag_seconds": run.backup_lag_seconds,
+        "restore_duration_seconds": run.restore_duration_seconds,
+        "rpo_seconds": run.rpo_seconds,
+        "rto_seconds": run.rto_seconds,
+        "rpo_met": run.rpo_met,
+        "rto_met": run.rto_met,
+        "evidence": run.evidence,
+        "recorded_by": run.recorded_by,
+        "recorded_at": run.recorded_at.isoformat(),
+        "audit_id": run.audit_id,
+    }
+
+
+def _recovery_plan_out(
+    plan: DeploymentRecoveryPlanModel,
+    latest_run: DeploymentRecoveryRunModel | None,
+    audit_id: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": plan.id,
+        "tenant_key": plan.tenant_key,
+        "plan_key": plan.plan_key,
+        "display_name": plan.display_name,
+        "primary_site_key": plan.primary_site_key,
+        "recovery_site_key": plan.recovery_site_key,
+        "rpo_seconds": plan.rpo_seconds,
+        "rto_seconds": plan.rto_seconds,
+        "runbook": plan.runbook,
+        "status": plan.status,
+        "created_by": plan.created_by,
+        "created_at": plan.created_at.isoformat(),
+        "updated_at": plan.updated_at.isoformat(),
+        "latest_run": _recovery_run_out(latest_run),
+        "audit_id": audit_id if audit_id is not None else (latest_run.audit_id if latest_run is not None else None),
+    }
 
 
 @router.get("/platform/packages")
@@ -357,6 +429,168 @@ def list_deployment_sites(tenant_key: str, db: DbSession, actor: CurrentActor) -
         "tenant_key": tenant_key,
         "sites": [_deployment_site_out(site, _latest_deployment_health(db, site.id)) for site in sites],
     }
+
+
+@router.post("/platform/tenants/{tenant_key}/dr-plans", status_code=status.HTTP_201_CREATED)
+def create_recovery_plan(
+    tenant_key: str,
+    payload: DeploymentRecoveryPlanCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    _require_tenant_admin(tenant_key, actor)
+    existing = db.execute(
+        select(DeploymentRecoveryPlanModel).where(
+            DeploymentRecoveryPlanModel.tenant_key == tenant_key,
+            DeploymentRecoveryPlanModel.plan_key == payload.plan_key,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(409, "DR plan already exists")
+    primary_site = _deployment_site_by_key_or_404(db, tenant_key, payload.primary_site_key)
+    recovery_site = _deployment_site_by_key_or_404(db, tenant_key, payload.recovery_site_key)
+    if primary_site.id == recovery_site.id:
+        raise HTTPException(409, "DR plan requires distinct primary and recovery sites")
+    plan = DeploymentRecoveryPlanModel(
+        tenant_key=tenant_key,
+        plan_key=payload.plan_key,
+        display_name=payload.display_name,
+        primary_site_id=primary_site.id,
+        primary_site_key=primary_site.site_key,
+        recovery_site_id=recovery_site.id,
+        recovery_site_key=recovery_site.site_key,
+        rpo_seconds=payload.rpo_seconds,
+        rto_seconds=payload.rto_seconds,
+        runbook=payload.runbook,
+        created_by=actor.id,
+    )
+    db.add(plan)
+    db.flush()
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="platform.dr_plan.register",
+        purpose="platform_resilience",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "plan_key": payload.plan_key,
+            "primary_site_key": primary_site.site_key,
+            "recovery_site_key": recovery_site.site_key,
+        },
+        edits=[
+            {
+                "op": "register_dr_plan",
+                "tenant_key": tenant_key,
+                "plan_key": payload.plan_key,
+                "primary_site_key": primary_site.site_key,
+                "recovery_site_key": recovery_site.site_key,
+            }
+        ],
+        simulation={"rpo_seconds": payload.rpo_seconds, "rto_seconds": payload.rto_seconds},
+        status="recorded",
+    )
+    db.commit()
+    db.refresh(plan)
+    return _recovery_plan_out(plan, None, audit.id)
+
+
+def _recovery_plan_or_404(db: Session, tenant_key: str, plan_key: str) -> DeploymentRecoveryPlanModel:
+    plan = db.execute(
+        select(DeploymentRecoveryPlanModel).where(
+            DeploymentRecoveryPlanModel.tenant_key == tenant_key,
+            DeploymentRecoveryPlanModel.plan_key == plan_key,
+        )
+    ).scalar_one_or_none()
+    if plan is None:
+        raise HTTPException(404, "DR plan not found")
+    return plan
+
+
+@router.get("/platform/tenants/{tenant_key}/dr-plans")
+def list_recovery_plans(tenant_key: str, db: DbSession, actor: CurrentActor) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    plans = (
+        db.execute(
+            select(DeploymentRecoveryPlanModel)
+            .where(DeploymentRecoveryPlanModel.tenant_key == tenant_key)
+            .order_by(DeploymentRecoveryPlanModel.plan_key)
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "tenant_key": tenant_key,
+        "plans": [_recovery_plan_out(plan, _latest_recovery_run(db, plan.id)) for plan in plans],
+    }
+
+
+@router.post("/platform/tenants/{tenant_key}/dr-plans/{plan_key}/runs", status_code=status.HTTP_201_CREATED)
+def record_recovery_run(
+    tenant_key: str,
+    plan_key: str,
+    payload: DeploymentRecoveryRunCreate,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _tenant_or_404(db, tenant_key, actor)
+    _require_tenant_admin(tenant_key, actor)
+    plan = _recovery_plan_or_404(db, tenant_key, plan_key)
+    rpo_met = payload.backup_lag_seconds <= plan.rpo_seconds
+    rto_met = payload.restore_duration_seconds <= plan.rto_seconds
+    run_summary = {
+        "status": payload.status,
+        "backup_lag_seconds": payload.backup_lag_seconds,
+        "restore_duration_seconds": payload.restore_duration_seconds,
+        "rpo_seconds": plan.rpo_seconds,
+        "rto_seconds": plan.rto_seconds,
+        "rpo_met": rpo_met,
+        "rto_met": rto_met,
+    }
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="platform.dr_run.record",
+        purpose="platform_resilience",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "plan_key": plan.plan_key,
+            "rpo_met": rpo_met,
+            "rto_met": rto_met,
+        },
+        edits=[
+            {
+                "op": "record_dr_run",
+                "tenant_key": tenant_key,
+                "plan_key": plan.plan_key,
+                "status": payload.status,
+            }
+        ],
+        simulation={"run": run_summary},
+        status="recorded",
+    )
+    run = DeploymentRecoveryRunModel(
+        tenant_key=tenant_key,
+        plan_id=plan.id,
+        plan_key=plan.plan_key,
+        status=payload.status,
+        backup_lag_seconds=payload.backup_lag_seconds,
+        restore_duration_seconds=payload.restore_duration_seconds,
+        rpo_seconds=plan.rpo_seconds,
+        rto_seconds=plan.rto_seconds,
+        rpo_met=rpo_met,
+        rto_met=rto_met,
+        evidence=payload.evidence,
+        recorded_by=actor.id,
+        audit_id=audit.id,
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(plan)
+    db.refresh(run)
+    return _recovery_plan_out(plan, run, audit.id)
 
 
 def _installed_package_or_404(db: Session, tenant_key: str, package_name: str, actor: Actor) -> OntologyPackageModel:

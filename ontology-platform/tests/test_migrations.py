@@ -37,6 +37,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
         "ontology_schema_change",
         "deployment_site",
         "deployment_health_evidence",
+        "deployment_recovery_plan",
+        "deployment_recovery_run",
         "object_type",
         "property_type",
         "link_type",
@@ -81,6 +83,10 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert {"tenant_key", "site_key", "region", "role", "rpo_seconds", "rto_seconds"} <= deployment_site_columns
     health_evidence_columns = {column["name"] for column in inspector.get_columns("deployment_health_evidence")}
     assert {"site_id", "rpo_met", "rto_met", "audit_id"} <= health_evidence_columns
+    recovery_plan_columns = {column["name"] for column in inspector.get_columns("deployment_recovery_plan")}
+    assert {"primary_site_id", "recovery_site_id", "rpo_seconds", "rto_seconds"} <= recovery_plan_columns
+    recovery_run_columns = {column["name"] for column in inspector.get_columns("deployment_recovery_run")}
+    assert {"backup_lag_seconds", "restore_duration_seconds", "rpo_met", "rto_met", "audit_id"} <= recovery_run_columns
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "tenant_key" in object_projection_columns
@@ -390,6 +396,10 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "CREATE TABLE deployment_health_evidence" in rendered
     assert "REVOKE UPDATE, DELETE ON deployment_health_evidence FROM PUBLIC" in rendered
     assert "CREATE TRIGGER deployment_health_evidence_no_update_delete" in rendered
+    assert "CREATE TABLE deployment_recovery_plan" in rendered
+    assert "CREATE TABLE deployment_recovery_run" in rendered
+    assert "REVOKE UPDATE, DELETE ON deployment_recovery_run FROM PUBLIC" in rendered
+    assert "CREATE TRIGGER deployment_recovery_run_no_update_delete" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

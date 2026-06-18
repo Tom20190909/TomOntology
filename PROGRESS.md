@@ -223,6 +223,7 @@
 
 - Planned order: federated deployment site registry and health evidence -> DR plan and backup/restore run evidence -> compliance evidence bundle and audit gate -> independent security/operations review.
 - Federated deployment site registry is in place with tenant-admin registration, tenant-scoped listing, explicit RPO/RTO targets, latest health evidence, and immutable audit-linked health evidence rows.
+- DR plans now bind primary/recovery deployment sites inside the tenant, and backup/restore drill runs compute RPO/RTO pass-fail status with append-only audit-linked evidence.
 
 ## Working Rules
 

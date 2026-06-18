@@ -277,6 +277,62 @@ class DeploymentHealthEvidenceModel(Base):
     audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
 
 
+class DeploymentRecoveryPlanModel(Base):
+    __tablename__ = "deployment_recovery_plan"
+    __table_args__ = (
+        UniqueConstraint("tenant_key", "plan_key", name="uq_deployment_recovery_plan_tenant_plan"),
+        CheckConstraint("primary_site_id <> recovery_site_id", name="ck_recovery_plan_distinct_sites"),
+        CheckConstraint("status IN ('active', 'retired')", name="ck_deployment_recovery_plan_status"),
+        CheckConstraint("rpo_seconds >= 0", name="ck_deployment_recovery_plan_rpo_nonnegative"),
+        CheckConstraint("rto_seconds >= 0", name="ck_deployment_recovery_plan_rto_nonnegative"),
+        Index("ix_deployment_recovery_plan_tenant_status", "tenant_key", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    plan_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    primary_site_id: Mapped[int] = mapped_column(ForeignKey("deployment_site.id"), nullable=False)
+    primary_site_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    recovery_site_id: Mapped[int] = mapped_column(ForeignKey("deployment_site.id"), nullable=False)
+    recovery_site_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    rpo_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    rto_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    runbook: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class DeploymentRecoveryRunModel(Base):
+    __tablename__ = "deployment_recovery_run"
+    __table_args__ = (
+        CheckConstraint("status IN ('passed', 'failed', 'partial')", name="ck_deployment_recovery_run_status"),
+        CheckConstraint("backup_lag_seconds >= 0", name="ck_deployment_recovery_run_backup_lag_nonnegative"),
+        CheckConstraint("restore_duration_seconds >= 0", name="ck_deployment_recovery_run_restore_nonnegative"),
+        Index("ix_deployment_recovery_run_plan_recorded", "plan_id", "recorded_at"),
+        Index("ix_deployment_recovery_run_tenant_recorded", "tenant_key", "recorded_at"),
+        Index("ix_deployment_recovery_run_audit_id", "audit_id"),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    tenant_key: Mapped[str] = mapped_column(ForeignKey("tenant.key"), nullable=False)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("deployment_recovery_plan.id"), nullable=False)
+    plan_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    backup_lag_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    restore_duration_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    rpo_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    rto_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    rpo_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    rto_met: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    recorded_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    audit_id: Mapped[int] = mapped_column(ForeignKey("audit_log.id"), nullable=False)
+
+
 class PolicyBindingModel(Base):
     __tablename__ = "policy_binding"
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
