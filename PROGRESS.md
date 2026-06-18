@@ -144,7 +144,7 @@
 | P6.2 Branch development, impact analysis, and expand-migrate-contract merge | done | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Done: branch proposals, impact analysis, safe EMC merge, rollback/abandon, audit proof, drift/idempotency guards |
 | P6.3 Advanced entity resolution with probabilistic and graph context | done | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Done: calibrated ER candidates carry evidence, score bands, four relation states, policy-gated APIs, and scorer-backed eval gates |
 | P6.4 Large-scale graph projections and traversal gates | done | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Done: ObjectSet, Workbench, object links, and derived risk graph reads use graph projections with fail-closed freshness/fanout gates and traversal evidence |
-| P6.5 Federated deployment, disaster recovery, and compliance evidence | doing | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start with federated deployment site registry and health evidence |
+| P6.5 Federated deployment, disaster recovery, and compliance evidence | done | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Done: tenant-scoped deployment/DR/compliance evidence with RPO/RTO gates, append-only audit binding, RLS, and review hardening |
 | P6.6 T2/T3 AI autonomy eval gates | todo | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start only after platform governance and safety evidence are in place |
 
 ### P6.1 Completion Notes
@@ -230,6 +230,15 @@
 - Independent review P1 health-status hardening now requires latest deployment health evidence to be `healthy`; degraded/unreachable/planned/draining sites fail compliance attestation.
 - Independent review P2 fixes restricted resilience topology/DR reads to admin/auditor roles and added an auditable append-only deployment health evidence refresh endpoint.
 - Independent review P2 evidence binding now stores stable evidence hashes on health, DR run, and compliance bundle rows and mirrors those hashes into immutable audit simulations.
+
+### P6.5 Completion Notes
+
+- P6.5 DoD status: closed for backend scaffold/integration-test level. Deployment sites, health evidence, DR plans, DR run evidence, and compliance evidence bundles are tenant-scoped and Alembic-managed.
+- RPO/RTO evidence is explicit and machine-checked: site health evaluates replication lag/restore duration; DR runs evaluate backup lag/restore duration; compliance bundles aggregate audit-chain, site-health, and DR-run controls.
+- Evidence rows are append-only in PostgreSQL, linked to immutable audit rows, and carry stable evidence hashes mirrored into audit simulations for traceability.
+- PostgreSQL RLS and tenant-consistent composite foreign keys protect P6.5 tables from cross-tenant evidence contamination; read APIs are gated to admin/auditor roles.
+- Independent review findings closed: DB-level tenant integrity/RLS, unhealthy site compliance pass, overbroad topology reads, missing health refresh path, and weak audit/evidence binding.
+- Next step: P6.6 T2/T3 AI autonomy eval gates, after confirmation.
 
 ## Working Rules
 
