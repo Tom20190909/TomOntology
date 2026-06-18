@@ -171,6 +171,7 @@ class OntologyBranchModel(Base):
     package_name: Mapped[str] = mapped_column(ForeignKey("ontology_package.name"), nullable=False)
     branch: Mapped[str] = mapped_column(String(128), nullable=False)
     base_branch: Mapped[str] = mapped_column(String(128), default="main")
+    base_schema_versions: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(32), default="open")
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)

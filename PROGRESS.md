@@ -163,6 +163,7 @@
 - Open branches can be abandoned by tenant admins; proposed changes are rejected, later merge is blocked, and the abandon decision is audited.
 - Rollback populated-value checks cover all tenants because `property_type` is still global metamodel state in this phase.
 - Duplicate branch schema proposals are rejected before merge and backed by a database uniqueness constraint.
+- Branch creation records base object-type schema versions; merge blocks stale branches when main schema drift is detected.
 
 ## Working Rules
 

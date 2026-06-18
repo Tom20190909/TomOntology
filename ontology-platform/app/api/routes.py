@@ -217,6 +217,17 @@ def _package_visibility_clause(column: Any, package_names: set[str]) -> Any:
     return column.is_(None)
 
 
+def _package_schema_versions(db: Session, package_name: str) -> dict[str, int]:
+    rows = (
+        db.execute(
+            select(ObjectTypeModel.key, ObjectTypeModel.schema_ver).where(ObjectTypeModel.package == package_name)
+        )
+        .tuples()
+        .all()
+    )
+    return {key: schema_ver for key, schema_ver in rows}
+
+
 def _property_type_out(row: PropertyTypeModel) -> dict[str, Any]:
     return {
         "key": row.key,
@@ -236,6 +247,7 @@ def _branch_out(branch: OntologyBranchModel) -> dict[str, Any]:
         "package_name": branch.package_name,
         "branch": branch.branch,
         "base_branch": branch.base_branch,
+        "base_schema_versions": branch.base_schema_versions,
         "status": branch.status,
         "created_by": branch.created_by,
         "created_at": branch.created_at.isoformat(),
@@ -446,6 +458,7 @@ def create_ontology_branch(
         package_name=package_name,
         branch=req.branch,
         base_branch=req.base_branch,
+        base_schema_versions=_package_schema_versions(db, package_name),
         created_by=actor.id,
     )
     db.add(branch)
@@ -556,6 +569,15 @@ def merge_ontology_branch(
     ]
     if incompatible:
         raise HTTPException(409, "ontology branch has incompatible schema changes")
+    base_schema_versions = branch.base_schema_versions if isinstance(branch.base_schema_versions, dict) else {}
+    target_types = {change.target_type for change in changes}
+    for target_type in sorted(target_types):
+        object_type = db.get(ObjectTypeModel, target_type)
+        if object_type is None or object_type.package != package_name:
+            raise HTTPException(409, "schema change target no longer belongs to ontology package")
+        base_schema_ver = base_schema_versions.get(target_type)
+        if not isinstance(base_schema_ver, int) or object_type.schema_ver != base_schema_ver:
+            raise HTTPException(409, "schema drift detected; rebase ontology branch before merge")
 
     applied_changes: list[OntologySchemaChangeModel] = []
     phases: list[str] = []

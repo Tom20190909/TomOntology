@@ -71,6 +71,8 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
 
     approval_columns = {column["name"] for column in inspector.get_columns("approval_request")}
     assert "idempotency_key" in approval_columns
+    ontology_branch_columns = {column["name"] for column in inspector.get_columns("ontology_branch")}
+    assert "base_schema_versions" in ontology_branch_columns
 
     object_projection_columns = {column["name"] for column in inspector.get_columns("object_search_projection")}
     assert "tenant_key" in object_projection_columns
@@ -354,6 +356,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ALTER TABLE approval_request ADD COLUMN idempotency_key" in rendered
     assert "uq_approval_request_pending_idempotency_key" in rendered
     assert "uq_ontology_schema_change_unique_status" in rendered
+    assert "ALTER TABLE ontology_branch ADD COLUMN base_schema_versions" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

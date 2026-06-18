@@ -149,6 +149,30 @@ def test_expand_branch_merge_applies_optional_property_to_main_ontology() -> Non
     assert any(prop["key"] == property_key for prop in object_types.json()["properties"])
 
 
+def test_branch_merge_blocks_stale_base_schema_version() -> None:
+    first_branch = _unique_key("risk-schema-p6-2-drift-first")
+    second_branch = _unique_key("risk-schema-p6-2-drift-second")
+    first_property = _unique_key("driftFirst")
+    second_property = _unique_key("driftSecond")
+    _create_branch(first_branch)
+    _create_branch(second_branch)
+    _propose_optional_property(first_branch, first_property)
+    _propose_optional_property(second_branch, second_property)
+
+    first_merge = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{first_branch}/merge",
+        headers=BOB,
+    )
+    stale_merge = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{second_branch}/merge",
+        headers=BOB,
+    )
+
+    assert first_merge.status_code == 200
+    assert stale_merge.status_code == 409
+    assert "schema drift" in stale_merge.json()["detail"]
+
+
 def test_rollback_merged_expand_branch_removes_unpopulated_property_and_audits() -> None:
     branch_key = _unique_key("risk-schema-p6-2-rollback")
     property_key = _unique_key("rollbackOwner")
