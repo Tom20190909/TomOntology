@@ -206,6 +206,7 @@
 - Workbench relationship and graph helpers now read `graph_link_projection` for outgoing/incoming links; seed data backfills graph projection rows for direct scaffold links.
 - ObjectSet traversal now enforces a bounded fanout gate via `maxEdges`, records edge limits and truncation in plan evidence, and keeps hidden edges out of counts.
 - Independent review High fixes: traversal freshness now fails closed on missing/stale graph checkpoints with pending link/unlink outbox detection, and seed graph backfill is limited to fixed seed links without advancing existing checkpoints.
+- Independent review fanout fix: traversal now fails closed on fanout limit exceed instead of returning partial relationship results.
 
 ## Working Rules
 

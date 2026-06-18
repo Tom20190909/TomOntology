@@ -437,6 +437,22 @@ def _apply_traverse(
         .all()
     )
     truncated = len(rows) > edge_limit
+    if truncated:
+        return [], _traversal_plan(
+            "graph_link_projection",
+            link_type,
+            len(input_rids),
+            edge_limit,
+            0,
+            freshness["lag_seconds"],
+            _elapsed_ms(started),
+            edge_limit,
+            blocked=True,
+            block_reason="fanout_limit_exceeded",
+            truncated=True,
+            checkpoint_last_outbox_id=freshness["checkpoint_last_outbox_id"],
+            pending_graph_outbox_id=freshness["pending_graph_outbox_id"],
+        )
     rows = rows[:edge_limit]
     targets_by_from: dict[str, list[ObjectSetItem]] = {}
     for row in rows:

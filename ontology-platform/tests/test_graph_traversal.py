@@ -248,11 +248,13 @@ def test_objectset_traversal_applies_caller_fanout_gate() -> None:
     assert response.status_code == 200
     payload = response.json()
     traversal = payload["plan"]["traversals"][0]
-    assert len(payload["objects"]) == 1
+    assert payload["objects"] == []
     assert traversal["edge_limit"] == 1
     assert traversal["edge_count"] == 1
-    assert traversal["visible_count"] == 1
+    assert traversal["visible_count"] == 0
     assert traversal["truncated"] is True
+    assert traversal["blocked"] is True
+    assert traversal["block_reason"] == "fanout_limit_exceeded"
 
 
 def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> None:
