@@ -19,6 +19,7 @@ AGENT_ACTION_KEY = "ai.agent.invoke"
 AGENT_ACTOR_PREFIX = "agent:"
 AutonomyTier = Literal["T0", "T1", "T2", "T3"]
 TIER_RANK = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
+BOUNDED_T2_RISK_TIERS = {"low", "medium"}
 
 
 def _agent_actor_id(actor: Actor) -> str:
@@ -198,6 +199,7 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
 
     binding: AgentToolBindingModel | None = None
     action: ActionTypeModel | None = None
+    autonomy_gate: AgentAutonomyEvalGateModel | None = None
     if req.action_key is not None:
         binding = _binding_for_action(db, req.action_key)
         action = db.get(ActionTypeModel, req.action_key)
@@ -220,6 +222,22 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
                         "eval_gate_required": True,
                         "eval_gate_passed": False,
                         "eval_gate_scope": gate_scope,
+                    },
+                )
+            autonomy_gate = gate
+            if str(binding.risk_tier) not in BOUNDED_T2_RISK_TIERS:
+                return _deny(
+                    db,
+                    actor,
+                    req,
+                    "T2 action autonomy is outside the bounded autonomy domain",
+                    decision_extra={
+                        "eval_gate_required": True,
+                        "eval_gate_passed": True,
+                        "eval_gate_id": gate.id,
+                        "eval_gate_scope": gate_scope,
+                        "risk_tier": binding.risk_tier,
+                        "bounded_risk_tiers": sorted(BOUNDED_T2_RISK_TIERS),
                     },
                 )
 
@@ -283,6 +301,122 @@ def invoke_agent(db: Session, actor: Actor, req: AgentInvokeRequest) -> AgentInv
             contexts=context_outputs,
             action=preview.model_dump(),
             audit_id=audit_id,
+        )
+
+    if req.autonomy_tier == "T2":
+        if autonomy_gate is None:
+            return _deny(
+                db,
+                actor,
+                req,
+                "T2 action autonomy requires a passing autonomy eval gate",
+                decision_extra={
+                    "eval_gate_required": True,
+                    "eval_gate_passed": False,
+                    "eval_gate_scope": _autonomy_gate_scope(req),
+                },
+            )
+        if "approval would be required" in (preview.reason or ""):
+            audit_id = _audit_agent_step(
+                db,
+                actor,
+                req,
+                decision={
+                    "allowed": False,
+                    "autonomy_tier": req.autonomy_tier,
+                    "mode": "auto_execute_action",
+                    "action_key": req.action_key,
+                    "tool_binding": binding.key,
+                    "risk_tier": binding.risk_tier,
+                    "preview_audit_id": preview.audit_id,
+                    "eval_gate_id": autonomy_gate.id,
+                    "eval_gate_scope": _autonomy_gate_scope(req),
+                    "reason": "approval-gated action is outside the bounded autonomy domain",
+                    "context_rids": context_rids,
+                },
+                simulation=preview.simulation,
+                status="denied",
+            )
+            db.commit()
+            return AgentInvokeOut(
+                status="denied",
+                autonomy_tier=req.autonomy_tier,
+                message="T2 action autonomy cannot auto-apply approval-gated actions",
+                contexts=context_outputs,
+                action=preview.model_dump(),
+                audit_id=audit_id,
+            )
+
+        applied = action_runtime.invoke(
+            db,
+            action,
+            actor,
+            ActionInvoke(input=req.action_input, purpose=req.purpose, dry_run=False, approve=False),
+            is_agent=True,
+        )
+        if applied.status != "applied":
+            audit_id = _audit_agent_step(
+                db,
+                actor,
+                req,
+                decision={
+                    "allowed": False,
+                    "autonomy_tier": req.autonomy_tier,
+                    "mode": "auto_execute_action",
+                    "action_key": req.action_key,
+                    "tool_binding": binding.key,
+                    "risk_tier": binding.risk_tier,
+                    "preview_audit_id": preview.audit_id,
+                    "action_audit_id": applied.audit_id,
+                    "eval_gate_id": autonomy_gate.id,
+                    "eval_gate_scope": _autonomy_gate_scope(req),
+                    "reason": applied.reason,
+                    "context_rids": context_rids,
+                },
+                simulation=applied.simulation,
+                status="denied",
+            )
+            db.commit()
+            return AgentInvokeOut(
+                status="denied",
+                autonomy_tier=req.autonomy_tier,
+                message=applied.reason or "T2 automatic action was not applied",
+                contexts=context_outputs,
+                action=applied.model_dump(),
+                audit_id=audit_id,
+                approval_id=applied.approval_id,
+            )
+
+        audit_id = _audit_agent_step(
+            db,
+            actor,
+            req,
+            decision={
+                "allowed": True,
+                "autonomy_tier": req.autonomy_tier,
+                "mode": "auto_execute_action",
+                "action_key": req.action_key,
+                "tool_binding": binding.key,
+                "risk_tier": binding.risk_tier,
+                "preview_audit_id": preview.audit_id,
+                "action_audit_id": applied.audit_id,
+                "eval_gate_id": autonomy_gate.id,
+                "eval_gate_scope": _autonomy_gate_scope(req),
+                "eval_gate_evidence_hash": autonomy_gate.evidence_hash,
+                "context_rids": context_rids,
+            },
+            simulation=applied.simulation,
+            status="applied",
+        )
+        db.commit()
+        return AgentInvokeOut(
+            status="applied",
+            autonomy_tier=req.autonomy_tier,
+            message="Action automatically applied under T2 autonomy gate.",
+            contexts=context_outputs,
+            action=applied.model_dump(),
+            audit_id=audit_id,
+            approval_id=applied.approval_id,
         )
 
     draft_idempotency_key = _draft_idempotency_key(actor, req)

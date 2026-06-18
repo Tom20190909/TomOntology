@@ -5,6 +5,8 @@ import uuid
 
 from sqlalchemy import func, select
 
+from app.core import edit_engine
+from app.core import edits as E
 from app.db import SessionLocal
 from app.models import AgentAutonomyEvalGateModel, ApprovalRequestModel, AuditLogModel, EditLogModel
 from tests.test_smoke import ALICE, BOB, client
@@ -35,7 +37,7 @@ def _count_action_audits(action_key: str) -> int:
         )
 
 
-def _count_false_positive_edits() -> int:
+def _count_false_positive_edits(rid: str = "ri.riskfinding.rf1") -> int:
     with SessionLocal() as db:
         return int(
             db.execute(
@@ -43,7 +45,7 @@ def _count_false_positive_edits() -> int:
                 .select_from(EditLogModel)
                 .where(
                     EditLogModel.action_key == "risk.mark_false_positive",
-                    EditLogModel.target_rid == "ri.riskfinding.rf1",
+                    EditLogModel.target_rid == rid,
                     EditLogModel.op == "modify",
                 )
             ).scalar_one()
@@ -65,6 +67,39 @@ def _gate_payload(*, scope: str, metric: float = 1.0) -> dict:
         "evidence": {"eval_report_id": uuid.uuid4().hex},
         "expires_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=1)).isoformat(),
     }
+
+
+def _record_gate(*, scope: str, metric: float = 1.0, headers: dict[str, str] | None = None) -> dict:
+    response = client.post(
+        "/platform/tenants/default/ai/autonomy/eval-gates",
+        json=_gate_payload(scope=scope, metric=metric),
+        headers=headers or BOB,
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def _create_visible_finding() -> str:
+    rid = f"ri.riskfinding.autonomy.{uuid.uuid4().hex}"
+    with SessionLocal() as db:
+        applied = edit_engine.apply(
+            db,
+            [
+                E.create(
+                    "RiskFinding",
+                    primary_key={"autonomy_test": rid},
+                    properties={"severity": "medium", "status": "open", "reason": "autonomy test fixture"},
+                    security={"classification": "internal"},
+                    rid=rid,
+                )
+            ],
+            actor="bob",
+            action_key="test.agent_autonomy_fixture",
+            idempotency_key=None,
+        )
+        assert applied
+        db.commit()
+    return rid
 
 
 def test_t2_agent_action_requires_passing_eval_gate_before_context_or_preview(monkeypatch) -> None:
@@ -117,14 +152,7 @@ def test_autonomy_eval_gate_recording_requires_admin_or_auditor() -> None:
 
 
 def test_autonomy_eval_gate_recording_persists_thresholds_and_audit_hash() -> None:
-    response = client.post(
-        "/platform/tenants/default/ai/autonomy/eval-gates",
-        json=_gate_payload(scope="action:access.request_review"),
-        headers=CAROL,
-    )
-
-    assert response.status_code == 201
-    body = response.json()
+    body = _record_gate(scope="action:access.request_review", headers=CAROL)
     assert body["tenant_key"] == "default"
     assert body["autonomy_tier"] == "T2"
     assert body["scope"] == "action:access.request_review"
@@ -146,13 +174,8 @@ def test_autonomy_eval_gate_recording_persists_thresholds_and_audit_hash() -> No
 
 
 def test_failed_autonomy_eval_gate_does_not_satisfy_t2_execution_gate(monkeypatch) -> None:
-    failed_gate = client.post(
-        "/platform/tenants/default/ai/autonomy/eval-gates",
-        json=_gate_payload(scope="action:risk.mark_false_positive", metric=0.5),
-        headers=BOB,
-    )
-    assert failed_gate.status_code == 201
-    assert failed_gate.json()["status"] == "failed"
+    failed_gate = _record_gate(scope="action:risk.mark_false_positive", metric=0.5)
+    assert failed_gate["status"] == "failed"
 
     def fail_if_rag_is_called(*_args, **_kwargs):
         raise AssertionError("failed eval gates must not allow RAG retrieval")
@@ -182,6 +205,87 @@ def test_failed_autonomy_eval_gate_does_not_satisfy_t2_execution_gate(monkeypatc
     assert audit.decision["autonomy_tier"] == "T2"
     assert audit.decision["eval_gate_required"] is True
     assert audit.decision["eval_gate_passed"] is False
+
+
+def test_t2_agent_auto_applies_bounded_action_with_passing_eval_gate() -> None:
+    gate = _record_gate(scope="action:risk.mark_false_positive")
+    finding_rid = _create_visible_finding()
+    before_drafts = _count_agent_drafts("risk.mark_false_positive")
+    before_edits = _count_false_positive_edits(finding_rid)
+
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "mark visible finding false positive",
+            "autonomy_tier": "T2",
+            "action_key": "risk.mark_false_positive",
+            "action_input": {"finding_rid": finding_rid},
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "applied"
+    assert body["approval_id"] is None
+    assert body["action"]["status"] == "applied"
+    assert _count_agent_drafts("risk.mark_false_positive") == before_drafts
+    assert _count_false_positive_edits(finding_rid) == before_edits + 1
+
+    with SessionLocal() as db:
+        agent_audit = db.get(AuditLogModel, body["audit_id"])
+        action_audit = db.get(AuditLogModel, body["action"]["audit_id"])
+
+    assert agent_audit is not None
+    assert agent_audit.status == "applied"
+    assert agent_audit.decision["mode"] == "auto_execute_action"
+    assert agent_audit.decision["eval_gate_id"] == gate["id"]
+    assert agent_audit.decision["risk_tier"] == "medium"
+    assert action_audit is not None
+    assert action_audit.is_agent is True
+    assert action_audit.status == "applied"
+
+
+def test_t2_agent_denies_high_risk_action_even_with_passing_eval_gate_before_context(monkeypatch) -> None:
+    gate = _record_gate(scope="action:asset.revoke_access")
+
+    def fail_if_rag_is_called(*_args, **_kwargs):
+        raise AssertionError("T2 high-risk tools must be denied before RAG retrieval")
+
+    monkeypatch.setattr("app.ai.agent.search_contexts", fail_if_rag_is_called)
+    before_drafts = _count_agent_drafts("asset.revoke_access")
+    before_action_audits = _count_action_audits("asset.revoke_access")
+    response = client.post(
+        "/ai/agent/invoke",
+        json={
+            "task": "revoke CRM access",
+            "autonomy_tier": "T2",
+            "action_key": "asset.revoke_access",
+            "action_input": {
+                "person_rid": "ri.person.zhangwei",
+                "asset_rid": "ri.asset.crm",
+                "reason": "high-risk T2 denial test",
+            },
+            "purpose": "security_investigation",
+        },
+        headers=BOB,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "denied"
+    assert "bounded autonomy domain" in body["message"]
+    assert body["approval_id"] is None
+    assert _count_agent_drafts("asset.revoke_access") == before_drafts
+    assert _count_action_audits("asset.revoke_access") == before_action_audits
+
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+    assert audit is not None
+    assert audit.decision["eval_gate_id"] == gate["id"]
+    assert audit.decision["eval_gate_passed"] is True
+    assert audit.decision["risk_tier"] == "high"
 
 
 def test_t3_agent_action_fails_closed_until_stronger_eval_gate_exists(monkeypatch) -> None:

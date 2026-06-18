@@ -247,6 +247,8 @@
 - Persisted autonomy eval gate schema is in place; T2 action autonomy now denies before RAG/action preview unless a same-tenant passed gate exists, and T3 remains fail-closed.
 - RED tests added for autonomy eval gate recording: admin/auditor-only, explicit thresholds/metrics, evidence hash, audit binding, and failed gates not satisfying T2.
 - Autonomy eval gates can now be recorded by tenant admin/auditor APIs with explicit metric thresholds, pass/fail status, stable evidence hash, and immutable audit binding.
+- RED tests added for bounded T2 automatic execution: passed gate auto-applies `risk.mark_false_positive`, while high-risk `asset.revoke_access` remains denied before RAG/action preview even with a gate.
+- T2 bounded automatic execution is enabled only for low/medium risk tool bindings with a passed eval gate; applied actions still go through Action runtime and emit agent/action audit evidence.
 
 ## Working Rules
 

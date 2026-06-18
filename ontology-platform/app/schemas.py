@@ -395,7 +395,7 @@ class AgentInvokeRequest(BaseModel):
 
 
 class AgentInvokeOut(BaseModel):
-    status: Literal["completed", "drafted", "denied"]
+    status: Literal["completed", "drafted", "denied", "applied"]
     autonomy_tier: Literal["T0", "T1", "T2", "T3"]
     message: str
     contexts: list[OntologyRagContextOut] = []
