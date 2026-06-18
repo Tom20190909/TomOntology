@@ -97,6 +97,37 @@ def test_branch_change_proposal_requires_tenant_admin() -> None:
     assert response.status_code == 403
 
 
+def test_duplicate_branch_change_proposal_is_rejected_before_merge() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-duplicate")
+    property_key = _unique_key("duplicateOwner")
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
+
+    duplicate = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/changes",
+        json={
+            "change_type": "add_property",
+            "target_type": "RiskFinding",
+            "property_key": property_key,
+            "payload": {
+                "data_type": "string",
+                "classification": "internal",
+                "write_mode": "pipeline-backed",
+                "required": False,
+            },
+        },
+        headers=BOB,
+    )
+    merged = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
+        headers=BOB,
+    )
+
+    assert duplicate.status_code == 409
+    assert merged.status_code == 200
+    assert merged.json()["applied_changes"] == 1
+
+
 def test_expand_branch_merge_applies_optional_property_to_main_ontology() -> None:
     branch_key = _unique_key("risk-schema-p6-2-merge")
     property_key = _unique_key("reviewOwner")

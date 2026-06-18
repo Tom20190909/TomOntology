@@ -162,6 +162,7 @@
 - Branch merge and rollback now emit immutable audit rows. Merged optional expand properties can be rolled back by branch only while unpopulated; populated rollback attempts are blocked with 409.
 - Open branches can be abandoned by tenant admins; proposed changes are rejected, later merge is blocked, and the abandon decision is audited.
 - Rollback populated-value checks cover all tenants because `property_type` is still global metamodel state in this phase.
+- Duplicate branch schema proposals are rejected before merge and backed by a database uniqueness constraint.
 
 ## Working Rules
 

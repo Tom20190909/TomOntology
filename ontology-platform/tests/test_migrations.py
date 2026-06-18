@@ -86,6 +86,10 @@ def test_initial_migration_upgrades_and_downgrades_on_sqlite(tmp_path: Path) -> 
     assert any(index["unique"] and "idempotency" in index["name"] for index in edit_indexes)
     approval_indexes = inspector.get_indexes("approval_request")
     assert any(index["unique"] and "pending_idempotency" in index["name"] for index in approval_indexes)
+    branch_change_constraints = inspector.get_unique_constraints("ontology_schema_change")
+    assert any(
+        constraint["name"] == "uq_ontology_schema_change_unique_status" for constraint in branch_change_constraints
+    )
 
     command.downgrade(cfg, "base")
     inspector = inspect(engine)
@@ -349,6 +353,7 @@ def test_initial_migration_renders_postgres_offline_sql(capsys) -> None:
     assert "ix_graph_link_projection_tenant_type" in rendered
     assert "ALTER TABLE approval_request ADD COLUMN idempotency_key" in rendered
     assert "uq_approval_request_pending_idempotency_key" in rendered
+    assert "uq_ontology_schema_change_unique_status" in rendered
 
 
 def test_initial_migration_contains_postgres_production_ddl() -> None:

@@ -181,6 +181,14 @@ class OntologySchemaChangeModel(Base):
     __tablename__ = "ontology_schema_change"
     __table_args__ = (
         Index("ix_ontology_schema_change_branch", "branch_id"),
+        UniqueConstraint(
+            "branch_id",
+            "change_type",
+            "target_type",
+            "property_key",
+            "status",
+            name="uq_ontology_schema_change_unique_status",
+        ),
         CheckConstraint(
             "phase IN ('expand', 'migrate', 'contract')",
             name="ck_ontology_schema_change_phase",

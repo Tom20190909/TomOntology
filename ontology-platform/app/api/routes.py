@@ -494,6 +494,19 @@ def propose_ontology_schema_change(
     if branch.status != "open":
         raise HTTPException(409, "ontology branch is not open")
     phase, impact = _impact_for_schema_change(db, tenant_key, package_name, req)
+    duplicate = db.execute(
+        select(OntologySchemaChangeModel.id)
+        .where(
+            OntologySchemaChangeModel.branch_id == branch.id,
+            OntologySchemaChangeModel.change_type == req.change_type,
+            OntologySchemaChangeModel.target_type == req.target_type,
+            OntologySchemaChangeModel.property_key == req.property_key,
+            OntologySchemaChangeModel.status == "proposed",
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if duplicate is not None:
+        raise HTTPException(409, "ontology schema change already proposed")
     change = OntologySchemaChangeModel(
         branch_id=branch.id,
         change_type=req.change_type,
