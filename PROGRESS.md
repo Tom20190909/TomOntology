@@ -141,7 +141,7 @@
 | Story | Status | Acceptance Criteria | Next Step |
 |---|---|---|---|
 | P6.1 Multi-tenant foundation and ontology package marketplace | done | Tenant isolation is explicit; ontology packages can be installed and versioned without crossing tenant boundaries | Closed with tenant registry, membership roles, package installs, tenant-scoped ObjectSet/action/projection/materialization/link enforcement |
-| P6.2 Branch development, impact analysis, and expand-migrate-contract merge | doing | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Next: add branch rollback/abandon audit trail and tighten merge history evidence |
+| P6.2 Branch development, impact analysis, and expand-migrate-contract merge | doing | Schema changes can be staged, analyzed, merged, and rolled back by branch without downtime | Next: add branch abandon for unmerged work and run independent review |
 | P6.3 Advanced entity resolution with probabilistic and graph context | todo | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Start after branch/impact metadata can track ER rule versions |
 | P6.4 Large-scale graph projections and traversal gates | todo | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Start after ER graph context uses projection metadata |
 | P6.5 Federated deployment, disaster recovery, and compliance evidence | todo | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Start after core platform metadata stabilizes |
@@ -159,6 +159,7 @@
 
 - Branch metadata and package-scoped schema change proposals are in place with tenant-admin enforcement and impact analysis for expand/migrate/contract changes.
 - Compatible optional `add_property` expand changes can merge into the main ontology; incompatible contract changes are blocked before schema mutation.
+- Branch merge and rollback now emit immutable audit rows. Merged optional expand properties can be rolled back by branch only while unpopulated; populated rollback attempts are blocked with 409.
 
 ## Working Rules
 

@@ -394,6 +394,17 @@ def _property_fields_for_merge(change: OntologySchemaChangeModel) -> dict[str, A
     }
 
 
+def _schema_change_audit_edit(change: OntologySchemaChangeModel, op: str) -> dict[str, Any]:
+    return {
+        "op": op,
+        "change_id": change.id,
+        "change_type": change.change_type,
+        "phase": change.phase,
+        "object_type": change.target_type,
+        "property_key": change.property_key,
+    }
+
+
 @router.post(
     "/platform/tenants/{tenant_key}/packages/{package_name}/branches",
     status_code=status.HTTP_201_CREATED,
@@ -545,6 +556,23 @@ def merge_ontology_branch(
 
     branch.status = "merged"
     branch.updated_at = dt.datetime.now(dt.UTC)
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="ontology.branch.merge",
+        purpose="ontology_schema_governance",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "package_name": package_name,
+            "branch": branch.branch,
+            "phases": phases,
+            "applied_changes": len(applied_changes),
+        },
+        edits=[_schema_change_audit_edit(change, "add_property") for change in applied_changes],
+        simulation={"impact": [change.impact for change in applied_changes]},
+        status="merged",
+    )
     db.commit()
     return {
         "tenant_key": tenant_key,
@@ -553,7 +581,87 @@ def merge_ontology_branch(
         "status": branch.status,
         "phases": phases,
         "applied_changes": len(applied_changes),
+        "audit_id": audit.id,
         "changes": [_schema_change_out(branch, change) for change in applied_changes],
+    }
+
+
+@router.post("/platform/tenants/{tenant_key}/packages/{package_name}/branches/{branch_name}/rollback")
+def rollback_ontology_branch(
+    tenant_key: str,
+    package_name: str,
+    branch_name: str,
+    db: DbSession,
+    actor: CurrentActor,
+) -> dict[str, Any]:
+    _require_tenant_admin(tenant_key, actor)
+    branch = _branch_or_404(db, tenant_key, package_name, branch_name, actor)
+    if branch.status != "merged":
+        raise HTTPException(409, "only merged ontology branches can be rolled back")
+    changes = (
+        db.execute(
+            select(OntologySchemaChangeModel)
+            .where(
+                OntologySchemaChangeModel.branch_id == branch.id,
+                OntologySchemaChangeModel.status == "merged",
+            )
+            .order_by(OntologySchemaChangeModel.id)
+        )
+        .scalars()
+        .all()
+    )
+    if not changes:
+        raise HTTPException(409, "ontology branch has no merged changes to roll back")
+    for change in changes:
+        if change.change_type != "add_property" or change.phase != "expand" or change.property_key is None:
+            raise HTTPException(409, "only expand add_property branches can be rolled back automatically")
+        populated_count = _property_populated_count(db, tenant_key, change.target_type, change.property_key)
+        if populated_count > 0:
+            raise HTTPException(409, "schema change has populated values and cannot be rolled back automatically")
+
+    rolled_back_changes: list[OntologySchemaChangeModel] = []
+    for change in changes:
+        property_row = db.execute(
+            select(PropertyTypeModel).where(
+                PropertyTypeModel.object_type_key == change.target_type,
+                PropertyTypeModel.key == change.property_key,
+            )
+        ).scalar_one_or_none()
+        if property_row is not None:
+            db.delete(property_row)
+            object_type = db.get(ObjectTypeModel, change.target_type)
+            if object_type is not None:
+                object_type.schema_ver += 1
+        rolled_back_changes.append(change)
+
+    branch.status = "rolled_back"
+    branch.updated_at = dt.datetime.now(dt.UTC)
+    audit = write_audit(
+        db,
+        actor=actor.id,
+        action_key="ontology.branch.rollback",
+        purpose="ontology_schema_governance",
+        decision={
+            "allowed": True,
+            "tenant_key": tenant_key,
+            "package_name": package_name,
+            "branch": branch.branch,
+            "rolled_back_changes": len(rolled_back_changes),
+        },
+        edits=[_schema_change_audit_edit(change, "remove_property") for change in rolled_back_changes],
+        simulation={"rollback_of_change_ids": [change.id for change in rolled_back_changes]},
+        status="rolled_back",
+    )
+    db.commit()
+    return {
+        "tenant_key": tenant_key,
+        "package_name": package_name,
+        "branch": branch.branch,
+        "status": branch.status,
+        "rolled_back_changes": len(rolled_back_changes),
+        "rolled_back_change_ids": [change.id for change in rolled_back_changes],
+        "audit_id": audit.id,
+        "changes": [_schema_change_out(branch, change) for change in rolled_back_changes],
     }
 
 

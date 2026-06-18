@@ -1,10 +1,46 @@
 import uuid
 
+from sqlalchemy import select
+
+from app.db import SessionLocal
+from app.models import AuditLogModel, ObjectModel, PropertyTypeModel
 from tests.test_smoke import ALICE, BOB, client
 
 
 def _unique_key(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def _create_branch(branch_key: str) -> None:
+    assert (
+        client.post(
+            "/platform/tenants/default/packages/enterprise_access_risk/branches",
+            json={"branch": branch_key, "base_branch": "main"},
+            headers=BOB,
+        ).status_code
+        == 201
+    )
+
+
+def _propose_optional_property(branch_key: str, property_key: str) -> None:
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/changes",
+            json={
+                "change_type": "add_property",
+                "target_type": "RiskFinding",
+                "property_key": property_key,
+                "payload": {
+                    "data_type": "string",
+                    "classification": "internal",
+                    "write_mode": "pipeline-backed",
+                    "required": False,
+                },
+            },
+            headers=BOB,
+        ).status_code
+        == 201
+    )
 
 
 def test_branch_change_proposal_returns_expand_impact_analysis() -> None:
@@ -65,32 +101,8 @@ def test_expand_branch_merge_applies_optional_property_to_main_ontology() -> Non
     branch_key = _unique_key("risk-schema-p6-2-merge")
     property_key = _unique_key("reviewOwner")
 
-    assert (
-        client.post(
-            "/platform/tenants/default/packages/enterprise_access_risk/branches",
-            json={"branch": branch_key, "base_branch": "main"},
-            headers=BOB,
-        ).status_code
-        == 201
-    )
-    assert (
-        client.post(
-            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/changes",
-            json={
-                "change_type": "add_property",
-                "target_type": "RiskFinding",
-                "property_key": property_key,
-                "payload": {
-                    "data_type": "string",
-                    "classification": "internal",
-                    "write_mode": "pipeline-backed",
-                    "required": False,
-                },
-            },
-            headers=BOB,
-        ).status_code
-        == 201
-    )
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
 
     merged = client.post(
         f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
@@ -102,7 +114,78 @@ def test_expand_branch_merge_applies_optional_property_to_main_ontology() -> Non
     assert merged.json()["status"] == "merged"
     assert merged.json()["phases"] == ["expand"]
     assert merged.json()["applied_changes"] == 1
+    assert merged.json()["audit_id"] > 0
     assert any(prop["key"] == property_key for prop in object_types.json()["properties"])
+
+
+def test_rollback_merged_expand_branch_removes_unpopulated_property_and_audits() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-rollback")
+    property_key = _unique_key("rollbackOwner")
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    rollback = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/rollback",
+        headers=BOB,
+    )
+    object_type = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+
+    assert rollback.status_code == 200
+    body = rollback.json()
+    assert body["status"] == "rolled_back"
+    assert body["rolled_back_changes"] == 1
+    assert body["rolled_back_change_ids"] == [body["changes"][0]["id"]]
+    assert body["changes"][0]["status"] == "merged"
+    assert not any(prop["key"] == property_key for prop in object_type.json()["properties"])
+    with SessionLocal() as db:
+        audit = db.get(AuditLogModel, body["audit_id"])
+        property_row = db.execute(
+            select(PropertyTypeModel).where(
+                PropertyTypeModel.object_type_key == "RiskFinding",
+                PropertyTypeModel.key == property_key,
+            )
+        ).scalar_one_or_none()
+    assert audit is not None
+    assert audit.action_key == "ontology.branch.rollback"
+    assert audit.status == "rolled_back"
+    assert audit.decision["branch"] == branch_key
+    assert property_row is None
+
+
+def test_rollback_branch_with_populated_property_is_blocked() -> None:
+    branch_key = _unique_key("risk-schema-p6-2-rollback-block")
+    property_key = _unique_key("rollbackBlock")
+    _create_branch(branch_key)
+    _propose_optional_property(branch_key, property_key)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    with SessionLocal() as db:
+        finding = db.get(ObjectModel, "ri.riskfinding.rf1")
+        assert finding is not None
+        finding.properties = {**finding.properties, property_key: "assigned"}
+        db.commit()
+
+    rollback = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{branch_key}/rollback",
+        headers=BOB,
+    )
+    object_type = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+
+    assert rollback.status_code == 409
+    assert any(prop["key"] == property_key for prop in object_type.json()["properties"])
 
 
 def test_contract_merge_is_blocked_until_impact_is_compatible() -> None:
