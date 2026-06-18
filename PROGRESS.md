@@ -145,7 +145,7 @@
 | P6.3 Advanced entity resolution with probabilistic and graph context | done | Entity resolution exposes calibrated candidates with graph-context evidence and measurable recall/precision gates | Done: calibrated ER candidates carry evidence, score bands, four relation states, policy-gated APIs, and scorer-backed eval gates |
 | P6.4 Large-scale graph projections and traversal gates | done | Graph projections support scale-triggered traversal with latency evidence and no authorization bypass | Done: ObjectSet, Workbench, object links, and derived risk graph reads use graph projections with fail-closed freshness/fanout gates and traversal evidence |
 | P6.5 Federated deployment, disaster recovery, and compliance evidence | done | RPO/RTO and compliance evidence are explicit, testable, and audit-ready | Done: tenant-scoped deployment/DR/compliance evidence with RPO/RTO gates, append-only audit binding, RLS, and review hardening |
-| P6.6 T2/T3 AI autonomy eval gates | todo | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start only after platform governance and safety evidence are in place |
+| P6.6 T2/T3 AI autonomy eval gates | doing | Higher autonomy requires bounded domains, explicit eval thresholds, and audited automatic execution controls | Start with persisted autonomy eval gates before enabling higher-tier execution |
 
 ### P6.1 Completion Notes
 
@@ -239,6 +239,10 @@
 - PostgreSQL RLS and tenant-consistent composite foreign keys protect P6.5 tables from cross-tenant evidence contamination; read APIs are gated to admin/auditor roles.
 - Independent review findings closed: DB-level tenant integrity/RLS, unhealthy site compliance pass, overbroad topology reads, missing health refresh path, and weak audit/evidence binding.
 - Next step: P6.6 T2/T3 AI autonomy eval gates, after confirmation.
+
+### P6.6 Increment Notes
+
+- Planned order: persisted autonomy eval gate records -> T2 bounded automatic execution controls -> T3 fail-closed until stronger eval evidence exists -> independent safety review.
 
 ## Working Rules
 
