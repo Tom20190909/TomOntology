@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.edits import Edit
 from app.core.tracing import tracer
+from app.entity_resolution.evidence import sanitize_candidate_evidence
 from app.models import (
     EditLogModel,
     EntityResolutionCandidateModel,
@@ -425,7 +426,7 @@ def apply(
                             confidence=float(confidence),
                             reason=reason,
                             features=features,
-                            evidence=evidence,
+                            evidence=sanitize_candidate_evidence(evidence),
                             score_band=str(score_band),
                             match_version=match_version,
                             created_by=actor,

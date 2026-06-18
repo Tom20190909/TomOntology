@@ -20,6 +20,7 @@ from app.core.provenance import (
     public_object_provenance,
 )
 from app.db import get_db
+from app.entity_resolution.evidence import graph_target_rids, sanitize_candidate_evidence
 from app.ingest.csv_connector import pull_csv_source
 from app.ingest.jdbc_connector import pull_jdbc_source
 from app.ingest.rest_connector import pull_rest_source
@@ -1034,24 +1035,9 @@ def _visible_rid_set(db: Session, actor: Actor, rids: set[str]) -> set[str]:
 
 
 def _safe_er_candidate_evidence(db: Session, actor: Actor, evidence: dict[str, Any]) -> dict[str, Any]:
-    probabilistic = evidence.get("probabilistic", {}) if isinstance(evidence.get("probabilistic"), dict) else {}
-    graph_context = evidence.get("graph_context", {}) if isinstance(evidence.get("graph_context"), dict) else {}
-    shared_links = graph_context.get("shared_links", []) if isinstance(graph_context.get("shared_links"), list) else []
-    target_rids = {
-        str(item["to_rid"]) for item in shared_links if isinstance(item, dict) and isinstance(item.get("to_rid"), str)
-    }
+    target_rids = graph_target_rids(evidence)
     visible_targets = _visible_rid_set(db, actor, target_rids)
-    safe_shared_links = [
-        {"link_type": str(item["link_type"]), "to_rid": str(item["to_rid"])}
-        for item in shared_links
-        if (
-            isinstance(item, dict)
-            and isinstance(item.get("link_type"), str)
-            and isinstance(item.get("to_rid"), str)
-            and item["to_rid"] in visible_targets
-        )
-    ]
-    return {"probabilistic": probabilistic, "graph_context": {"shared_links": safe_shared_links}}
+    return sanitize_candidate_evidence(evidence, visible_graph_targets=visible_targets)
 
 
 def _er_candidate_out(db: Session, actor: Actor, candidate: EntityResolutionCandidateModel) -> dict[str, Any]:

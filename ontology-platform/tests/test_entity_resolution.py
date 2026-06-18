@@ -195,6 +195,52 @@ def test_weak_email_match_creates_review_candidate_without_merging() -> None:
     assert all(item["object_type"] != "Person" for item in hidden.json()["candidates"])
 
 
+def test_entity_resolution_candidate_api_redacts_untrusted_evidence_fields() -> None:
+    match_version = _unique_key("unsafe-er-evidence")
+    with SessionLocal() as db:
+        candidate = EntityResolutionCandidateModel(
+            object_type="Person",
+            left_rid="ri.person.zhangwei",
+            right_rid="ri.person.lina",
+            match_kind="weak",
+            relation="possibly_same_as",
+            confidence=0.65,
+            reason={"field": "email", "strategy": "same_normalized_email"},
+            features={"email_exact": 0.65},
+            evidence={
+                "probabilistic": {
+                    "email": {
+                        "matched": True,
+                        "weight": 0.65,
+                        "strategy": "same_normalized_email",
+                        "raw_left_email": "zhang.wei@example.com",
+                    }
+                },
+                "graph_context": {"shared_links": []},
+                "raw_source_row": {"email": "zhang.wei@example.com"},
+                "conflict": {"status": True, "raw_status": "terminated"},
+                "supersession": {"pointer": "mergedInto", "raw_target": "ri.person.zhangwei"},
+            },
+            score_band="review",
+            match_version=match_version,
+            created_by="bob",
+        )
+        db.add(candidate)
+        db.commit()
+        candidate_id = candidate.id
+
+    listed = client.get("/entity-resolution/candidates?object_type=Person", headers=BOB)
+
+    assert listed.status_code == 200
+    listed_candidate = next(item for item in listed.json()["candidates"] if item["id"] == candidate_id)
+    assert listed_candidate["evidence"] == {
+        "probabilistic": {"email": {"matched": True, "strategy": "same_normalized_email", "weight": 0.65}},
+        "graph_context": {"shared_links": []},
+        "conflict": {"status": True},
+        "supersession": {"pointer": "mergedInto"},
+    }
+
+
 def test_same_batch_weak_email_matches_create_review_candidate_between_new_objects() -> None:
     source_key = "hr.er.samebatch"
     batch_key = "hr.er.samebatch.1"

@@ -186,6 +186,7 @@
 - Entity resolution now has an offline precision/recall eval gate covered by `make check`.
 - ER scoring now emits `same_as`, `possibly_same_as`, `conflicts_with`, and `supersedes` relation states from confidence, status-conflict, and supersession evidence.
 - Independent review P2 fixes: graph-context scoring ignores cross-tenant/deleted targets, terminal status conflicts override supersession, and the eval gate now exercises the real scorer.
+- ER candidate evidence is now sanitized through a shared allowlist before persistence and again on API output with policy-gated graph targets.
 
 ## Working Rules
 
