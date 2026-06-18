@@ -382,3 +382,69 @@ def test_contract_merge_is_blocked_until_impact_is_compatible() -> None:
     assert change.json()["phase"] == "contract"
     assert change.json()["impact"]["compatible"] is False
     assert merged.status_code == 409
+
+
+def test_safe_migrate_and_contract_branch_changes_can_merge() -> None:
+    property_key = _unique_key("emcOwner")
+    expand_branch = _unique_key("risk-schema-p6-2-emc-expand")
+    migrate_branch = _unique_key("risk-schema-p6-2-emc-migrate")
+    contract_branch = _unique_key("risk-schema-p6-2-emc-contract")
+
+    _create_branch(expand_branch)
+    _propose_optional_property(expand_branch, property_key)
+    assert (
+        client.post(
+            f"/platform/tenants/default/packages/enterprise_access_risk/branches/{expand_branch}/merge",
+            headers=BOB,
+        ).status_code
+        == 200
+    )
+
+    _create_branch(migrate_branch)
+    migrate_change = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{migrate_branch}/changes",
+        json={
+            "change_type": "change_property_classification",
+            "target_type": "RiskFinding",
+            "property_key": property_key,
+            "payload": {"classification": "confidential"},
+        },
+        headers=BOB,
+    )
+    migrate_merge = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{migrate_branch}/merge",
+        headers=BOB,
+    )
+    migrated_type = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+    migrated_property = next(prop for prop in migrated_type.json()["properties"] if prop["key"] == property_key)
+
+    assert migrate_change.status_code == 201
+    assert migrate_change.json()["phase"] == "migrate"
+    assert migrate_change.json()["impact"]["compatible"] is True
+    assert migrate_merge.status_code == 200
+    assert migrate_merge.json()["phases"] == ["migrate"]
+    assert migrated_property["classification"] == "confidential"
+
+    _create_branch(contract_branch)
+    contract_change = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{contract_branch}/changes",
+        json={
+            "change_type": "remove_property",
+            "target_type": "RiskFinding",
+            "property_key": property_key,
+            "payload": {},
+        },
+        headers=BOB,
+    )
+    contract_merge = client.post(
+        f"/platform/tenants/default/packages/enterprise_access_risk/branches/{contract_branch}/merge",
+        headers=BOB,
+    )
+    contracted_type = client.get("/ontology/object-types/RiskFinding", headers=BOB)
+
+    assert contract_change.status_code == 201
+    assert contract_change.json()["phase"] == "contract"
+    assert contract_change.json()["impact"]["compatible"] is True
+    assert contract_merge.status_code == 200
+    assert contract_merge.json()["phases"] == ["contract"]
+    assert not any(prop["key"] == property_key for prop in contracted_type.json()["properties"])

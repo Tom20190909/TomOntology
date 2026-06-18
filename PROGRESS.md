@@ -166,6 +166,7 @@
 - Branch creation records base object-type schema versions; merge blocks stale branches when main schema drift is detected.
 - Rollback audit now records property metadata, global populated-count proof, and schema version before/after evidence.
 - Object type schema version bumps now use atomic database updates instead of Python read-modify-write.
+- Expand/migrate/contract branch changes can now merge when safe: optional add-property, non-lowering classification migrate, and globally unpopulated remove-property.
 
 ## Working Rules
 

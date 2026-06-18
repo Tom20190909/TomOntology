@@ -379,23 +379,32 @@ def _impact_for_schema_change(
             "reason": "new optional property" if not requires_backfill else "required property needs backfill",
         }
     if req.change_type == "remove_property":
-        populated_count = _property_populated_count(db, tenant_key, req.target_type, req.property_key)
+        populated_count = _property_populated_count_global(db, req.target_type, req.property_key)
         return "contract", {
             **base_impact,
             "compatible": existing_property is not None and populated_count == 0,
             "populated_count": populated_count,
+            "property": _property_type_out(existing_property) if existing_property is not None else None,
             "requires_backfill": populated_count > 0,
             "reason": "contract is safe only after all values are migrated away",
         }
     target_classification = str(req.payload.get("classification", "internal"))
     current_classification = existing_property.classification if existing_property is not None else None
+    current_rank = policy.CLASSIFICATION_RANK.get(str(current_classification), -1)
+    target_rank = policy.CLASSIFICATION_RANK.get(target_classification, -1)
+    compatible = existing_property is not None and target_rank >= current_rank and target_rank >= 0
     return "migrate", {
         **base_impact,
-        "compatible": existing_property is not None,
+        "compatible": compatible,
         "current_classification": current_classification,
         "target_classification": target_classification,
+        "property": _property_type_out(existing_property) if existing_property is not None else None,
         "requires_backfill": False,
-        "reason": "classification changes require policy review before merge",
+        "reason": (
+            "classification can be raised in place"
+            if compatible
+            else "classification changes cannot lower sensitivity without an explicit migration"
+        ),
     }
 
 
@@ -440,6 +449,14 @@ def _schema_change_audit_edit(change: OntologySchemaChangeModel, op: str) -> dic
         "object_type": change.target_type,
         "property_key": change.property_key,
     }
+
+
+def _audit_op_for_schema_change(change: OntologySchemaChangeModel) -> str:
+    if change.change_type == "add_property":
+        return "add_property"
+    if change.change_type == "remove_property":
+        return "remove_property"
+    return "change_property_classification"
 
 
 @router.post(
@@ -593,8 +610,8 @@ def merge_ontology_branch(
     applied_changes: list[OntologySchemaChangeModel] = []
     phases: list[str] = []
     for change in changes:
-        if change.change_type != "add_property" or change.phase != "expand" or change.property_key is None:
-            raise HTTPException(409, "only compatible expand add_property changes can be merged")
+        if change.property_key is None:
+            raise HTTPException(409, "schema change property is required")
         object_type = db.get(ObjectTypeModel, change.target_type)
         if object_type is None or object_type.package != package_name:
             raise HTTPException(409, "schema change target no longer belongs to ontology package")
@@ -604,10 +621,29 @@ def merge_ontology_branch(
                 PropertyTypeModel.key == change.property_key,
             )
         ).scalar_one_or_none()
-        if existing_property is not None:
-            raise HTTPException(409, "schema change no longer compatible")
-        fields = _property_fields_for_merge(change)
-        db.add(PropertyTypeModel(object_type_key=change.target_type, key=change.property_key, **fields))
+        if change.change_type == "add_property" and change.phase == "expand":
+            if existing_property is not None:
+                raise HTTPException(409, "schema change no longer compatible")
+            fields = _property_fields_for_merge(change)
+            db.add(PropertyTypeModel(object_type_key=change.target_type, key=change.property_key, **fields))
+        elif change.change_type == "remove_property" and change.phase == "contract":
+            if existing_property is None:
+                raise HTTPException(409, "schema change no longer compatible")
+            populated_count = _property_populated_count_global(db, change.target_type, change.property_key)
+            if populated_count > 0:
+                raise HTTPException(409, "schema change no longer compatible")
+            db.delete(existing_property)
+        elif change.change_type == "change_property_classification" and change.phase == "migrate":
+            if existing_property is None:
+                raise HTTPException(409, "schema change no longer compatible")
+            target_classification = str(change.payload.get("classification", "internal"))
+            current_rank = policy.CLASSIFICATION_RANK.get(existing_property.classification, -1)
+            target_rank = policy.CLASSIFICATION_RANK.get(target_classification, -1)
+            if target_rank < current_rank or target_rank < 0:
+                raise HTTPException(409, "schema change no longer compatible")
+            existing_property.classification = target_classification
+        else:
+            raise HTTPException(409, "unsupported ontology schema change")
         _bump_object_type_schema_ver(db, change.target_type)
         change.status = "merged"
         applied_changes.append(change)
@@ -629,7 +665,7 @@ def merge_ontology_branch(
             "phases": phases,
             "applied_changes": len(applied_changes),
         },
-        edits=[_schema_change_audit_edit(change, "add_property") for change in applied_changes],
+        edits=[_schema_change_audit_edit(change, _audit_op_for_schema_change(change)) for change in applied_changes],
         simulation={"impact": [change.impact for change in applied_changes]},
         status="merged",
     )
