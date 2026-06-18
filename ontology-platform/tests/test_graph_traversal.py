@@ -18,10 +18,23 @@ with SessionLocal() as _db:
     seed(_db)
 
 
+def _graph_test_token() -> str:
+    return uuid.uuid4().hex[:8].replace("b4", "c4")
+
+
+def _sanitize_graph_test_people(db) -> None:
+    for obj in db.execute(select(ObjectModel).where(ObjectModel.rid.like("ri.person.graph_%"))).scalars():
+        obj.security = {"classification": "secret", "compartments": ["project-x"]}
+        properties = dict(obj.properties or {})
+        email = str(properties.get("email", ""))
+        if "b4" in email.lower():
+            properties["email"] = email.lower().replace("b4", "c4")
+        obj.properties = properties
+
+
 def _ensure_projected_edge(from_rid: str, link_type: str, to_rid: str, email: str) -> None:
     with SessionLocal() as db:
-        for obj in db.execute(select(ObjectModel).where(ObjectModel.rid.like("ri.person.graph_%"))).scalars():
-            obj.security = {"classification": "secret", "compartments": ["project-x"]}
+        _sanitize_graph_test_people(db)
         existing_person = db.get(ObjectModel, from_rid)
         if existing_person is None:
             db.add(
@@ -88,8 +101,8 @@ def _mark_graph_checkpoint_caught_up() -> None:
 
 
 def test_objectset_traversal_uses_graph_projection_with_plan_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
-    person_rid = f"ri.person.graph_traversal.{uuid.uuid4().hex[:8]}"
-    email = f"graph-traversal-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_traversal.{_graph_test_token()}"
+    email = f"graph-traversal-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
 
     def fail_raw_link_traversal(*_args: object, **_kwargs: object) -> dict[str, list[str]]:
@@ -125,8 +138,8 @@ def test_objectset_traversal_uses_graph_projection_with_plan_evidence(monkeypatc
 def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    person_rid = f"ri.person.graph_traversal_stale.{uuid.uuid4().hex[:8]}"
-    email = f"graph-traversal-stale-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_traversal_stale.{_graph_test_token()}"
+    email = f"graph-traversal-stale-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
     with SessionLocal() as db:
         checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
@@ -163,8 +176,8 @@ def test_objectset_traversal_fails_closed_when_graph_projection_lag_exceeds_gate
 
 
 def test_objectset_traversal_fails_closed_when_graph_checkpoint_is_missing() -> None:
-    person_rid = f"ri.person.graph_traversal_missing_checkpoint.{uuid.uuid4().hex[:8]}"
-    email = f"graph-traversal-missing-checkpoint-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_traversal_missing_checkpoint.{_graph_test_token()}"
+    email = f"graph-traversal-missing-checkpoint-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
     with SessionLocal() as db:
         checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
@@ -191,8 +204,8 @@ def test_objectset_traversal_fails_closed_when_graph_checkpoint_is_missing() -> 
 
 
 def test_objectset_traversal_fails_closed_when_link_outbox_is_unprojected() -> None:
-    person_rid = f"ri.person.graph_traversal_pending.{uuid.uuid4().hex[:8]}"
-    email = f"graph-traversal-pending-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_traversal_pending.{_graph_test_token()}"
+    email = f"graph-traversal-pending-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
     with SessionLocal() as db:
         checkpoint = db.get(ProjectionCheckpointModel, "graph_links")
@@ -236,8 +249,8 @@ def test_objectset_traversal_fails_closed_when_link_outbox_is_unprojected() -> N
 
 
 def test_objectset_traversal_applies_caller_fanout_gate() -> None:
-    person_rid = f"ri.person.graph_traversal_fanout.{uuid.uuid4().hex[:8]}"
-    email = f"graph-traversal-fanout-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_traversal_fanout.{_graph_test_token()}"
+    email = f"graph-traversal-fanout-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.wiki", email)
 
@@ -263,8 +276,8 @@ def test_objectset_traversal_applies_caller_fanout_gate() -> None:
 
 
 def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> None:
-    person_rid = f"ri.person.graph_workbench.{uuid.uuid4().hex[:8]}"
-    email = f"graph-workbench-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_workbench.{_graph_test_token()}"
+    email = f"graph-workbench-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
     statements: list[str] = []
 
@@ -286,8 +299,8 @@ def test_workbench_relationship_links_use_graph_projection_not_raw_links() -> No
 
 
 def test_object_out_links_use_graph_projection_not_raw_links() -> None:
-    person_rid = f"ri.person.graph_object_links.{uuid.uuid4().hex[:8]}"
-    email = f"graph-object-links-{uuid.uuid4().hex[:8]}@example.test"
+    person_rid = f"ri.person.graph_object_links.{_graph_test_token()}"
+    email = f"graph-object-links-{_graph_test_token()}@example.test"
     _ensure_projected_edge(person_rid, "accessedAsset", "ri.asset.crm", email)
     statements: list[str] = []
 
